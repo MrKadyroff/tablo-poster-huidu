@@ -119,6 +119,12 @@ internal sealed class AppConfig
     public int CanvasHeight { get; set; } = 256;
     // Clockwise rotation of the final picture (0/90/180/270) for boards mounted rotated.
     public int Rotate { get; set; }
+    /// <summary>Блок «Скачайте приложение» с QR (секция appPanel): приклеивается к холсту снизу.</summary>
+    public bool AppPanelEnabled { get; set; }
+    /// <summary>Высота блока, px. Экран = CanvasWidth × (CanvasHeight + AppPanelHeight).</summary>
+    public int AppPanelHeight { get; set; }
+    /// <summary>Высота всей картинки до поворота: холст курсов + блок приложения.</summary>
+    public int TotalHeight => CanvasHeight + (AppPanelEnabled ? AppPanelHeight : 0);
 
     // ── Режим «Аэропорт» (двустороннее табло), секция doubleSided в compose.json ──
     public bool DoubleSidedEnabled { get; set; }
@@ -458,6 +464,11 @@ internal static class AppSettingsManager
             }
 
             cfg.Rotate = root["rotate"]?.GetValue<int>() ?? 0;
+
+            cfg.AppPanelEnabled = root["appPanel"]?["enabled"]?.GetValue<bool>() ?? false;
+            cfg.AppPanelHeight = root["appPanel"]?["height"]?.GetValue<int>() ?? 0;
+            if (cfg.AppPanelEnabled && cfg.AppPanelHeight <= 0)
+                cfg.AppPanelHeight = (int)Math.Round(cfg.CanvasWidth * 1.45);   // как «авто» в композиторе
 
             cfg.SplashEnabled = root["splash"]?["enabled"]?.GetValue<bool>() ?? false;
             cfg.SplashPeriodSec = root["splash"]?["periodSec"]?.GetValue<int>() ?? 10;
@@ -876,6 +887,15 @@ internal static class AppSettingsManager
         canvas["height"] = cfg.CanvasHeight;
         root["canvas"] = canvas;
         root["rotate"] = cfg.Rotate;
+
+        // Блок приложения: остальные ключи секции (QR, тексты, период) сохраняются как есть.
+        if (cfg.AppPanelEnabled || root["appPanel"] != null)
+        {
+            var ap = root["appPanel"]?.AsObject() ?? new JsonObject();
+            ap["enabled"] = cfg.AppPanelEnabled;
+            ap["height"] = Math.Max(0, cfg.AppPanelHeight);
+            root["appPanel"] = ap;
+        }
 
         // Заставка: сохраняем period/duration, если уже заданы.
         if (cfg.SplashEnabled || root["splash"] != null)

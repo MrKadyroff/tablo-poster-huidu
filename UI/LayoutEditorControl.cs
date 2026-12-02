@@ -190,7 +190,14 @@ internal sealed class LayoutEditorControl : Panel
             g.FillRectangle(bg, canvasRect);
 
         if (_background != null)
-            g.DrawImage(_background, canvasRect);
+        {
+            // With the app panel the render is taller than the canvas (panel glued below): show only the rates part.
+            bool panelBelow = _cfg.AppPanelEnabled && _background.Width == cw && _background.Height > ch;
+            if (panelBelow)
+                g.DrawImage(_background, canvasRect, new Rectangle(0, 0, cw, ch), GraphicsUnit.Pixel);
+            else
+                g.DrawImage(_background, canvasRect);
+        }
 
         // Canvas border
         using (var pen = new Pen(Color.FromArgb(90, 90, 90)))

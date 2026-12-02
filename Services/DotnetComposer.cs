@@ -26,6 +26,7 @@ using PointF = SixLabors.ImageSharp.PointF;
 using Size = SixLabors.ImageSharp.Size;
 using SystemFonts = SixLabors.Fonts.SystemFonts;
 
+using LedImageUpdaterService.Services.AppPanel;
 using LedImageUpdaterService.Services.DoubleSided;
 using LedImageUpdaterService.Services.Splash;
 
@@ -102,6 +103,31 @@ public sealed partial class DotnetComposer
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 _logger.LogWarning(ex, "Заставка не создана, отправляется обычная картинка.");
+            }
+        }
+
+        // Блок «Скачайте приложение»: QR с анимацией под (над) курсами, экран = холст + блок.
+        if (cfg.AppPanel is { Enabled: true } ap)
+        {
+            if (joinSides)
+                _logger.LogWarning("Блок приложения не рисуется в режиме «Аэропорт» (двустороннее табло).");
+            else
+            {
+                try
+                {
+                    var before = rendered;
+                    rendered = await AppPanelAnimator.ApplyAsync(rendered, ap, root, ct);
+                    if (!string.Equals(before, rendered, StringComparison.OrdinalIgnoreCase)) TryDelete(before);
+                    long kb = new FileInfo(rendered).Length / 1024;
+                    _logger.LogInformation("Блок приложения: {W}×{H} + {P} px, вспышка раз в {Sec} с, {Size} КБ → {Out}",
+                        cfg.Canvas.Width, cfg.Canvas.Height, ap.ResolveHeight(cfg.Canvas.Width), ap.PeriodSec, kb, rendered);
+                    if (kb > 800)
+                        _logger.LogWarning("GIF с блоком приложения весит {Size} КБ — заливка на карту будет долгой.", kb);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _logger.LogWarning(ex, "Блок приложения не создан, отправляются только курсы.");
+                }
             }
         }
 
@@ -2247,6 +2273,8 @@ private async Task<Image<Rgba32>> RenderSingleColumnAsync(
         public DoubleSidedOptions? DoubleSided { get; init; }
         /// <summary>Периодическая заставка с логотипом (GIF); null или enabled=false — выключена.</summary>
         public SplashOptions? Splash { get; init; }
+        /// <summary>Блок «Скачайте приложение» с QR, приклеенный к курсам; null или enabled=false — нет.</summary>
+        public AppPanelOptions? AppPanel { get; init; }
         /// <summary>
         /// Optional breakpoints. The first one whose min/max canvas constraints match
         /// the actual canvas size is merged on top of the base GridLayout.

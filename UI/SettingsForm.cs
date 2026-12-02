@@ -25,6 +25,11 @@ internal sealed class SettingsForm : Form
 
     // Tab: Табло
     private NumericUpDown _numW = null!, _numH = null!;
+    // Блок «Скачайте приложение» под курсами
+    private CheckBox _chkAppPanel = null!;
+    private NumericUpDown _numAppPanelH = null!;
+    private Label _lblAppPanelInfo = null!;
+    private bool _appPanelLoading;
     private ComboBox _cmbRotate = null!;
     // Режим «Аэропорт» (двустороннее табло)
     private CheckBox _chkAirport = null!;
@@ -538,12 +543,101 @@ internal sealed class SettingsForm : Form
             Height = 36,
         };
         var grpAirport = BuildAirportGroup();
+        var grpAppPanel = BuildAppPanelGroup();
         tab.Controls.Add(grpAirport);
+        tab.Controls.Add(grpAppPanel);
         tab.Controls.Add(grp);
         tab.Controls.Add(hint);
-        _numW.ValueChanged += (_, _) => UpdateAirportSizeLabel();
-        _numH.ValueChanged += (_, _) => UpdateAirportSizeLabel();
+        _numW.ValueChanged += (_, _) => { UpdateAirportSizeLabel(); UpdateAppPanelInfo(); };
+        _numH.ValueChanged += (_, _) => { UpdateAirportSizeLabel(); UpdateAppPanelInfo(); };
         return tab;
+    }
+
+    // ─── Блок «Скачайте приложение» (QR) под курсами ──────────────────────────
+
+    private GroupBox BuildAppPanelGroup()
+    {
+        var grp = new GroupBox
+        {
+            Text = "Блок «Скачайте приложение» — QR под курсами",
+            Dock = DockStyle.Top,
+            Height = 190,
+            Padding = new Padding(12),
+        };
+        _chkAppPanel = new CheckBox { Text = "Делить экран: сверху курсы, снизу QR приложения (GIF)", AutoSize = true };
+        _numAppPanelH = MakeNumeric(16, 4096);
+        _lblAppPanelInfo = new Label { AutoSize = true, ForeColor = Color.Gray, MaximumSize = new Size(560, 0) };
+
+        var rows = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, AutoSize = true };
+        rows.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 160));
+        rows.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        rows.Controls.Add(_chkAppPanel, 0, 0);
+        rows.SetColumnSpan(_chkAppPanel, 2);
+        rows.RowCount = 1;
+        AddRow(rows, "Высота блока (px):", _numAppPanelH);
+        rows.Controls.Add(_lblAppPanelInfo, 0, rows.RowCount);
+        rows.SetColumnSpan(_lblAppPanelInfo, 2);
+        rows.RowCount++;
+        grp.Controls.Add(rows);
+
+        // Размер экрана не меняется: блок отрезается от высоты холста и возвращается при выключении.
+        _chkAppPanel.CheckedChanged += (_, _) =>
+        {
+            if (_appPanelLoading) return;
+            int panel = (int)_numAppPanelH.Value;
+            int h = (int)_numH.Value;
+            if (_chkAppPanel.Checked)
+            {
+                if (_cfg.AppPanelHeight <= 0) panel = Math.Max(16, h / 2);   // впервые — экран пополам
+                panel = Math.Clamp(panel, 16, Math.Max(16, h - 8));
+                _appPanelLoading = true;
+                _numAppPanelH.Value = Math.Clamp(panel, (int)_numAppPanelH.Minimum, (int)_numAppPanelH.Maximum);
+                _appPanelLoading = false;
+                _numH.Value = Math.Clamp(h - panel, (int)_numH.Minimum, (int)_numH.Maximum);
+            }
+            else
+            {
+                _numH.Value = Math.Clamp(h + panel, (int)_numH.Minimum, (int)_numH.Maximum);
+            }
+            _cfg.AppPanelEnabled = _chkAppPanel.Checked;
+            _cfg.AppPanelHeight = (int)_numAppPanelH.Value;
+            UpdateAppPanelInfo();
+        };
+        // Высота блока меняется за счёт курсов: общий размер экрана тот же.
+        _numAppPanelH.ValueChanged += (_, _) =>
+        {
+            if (_appPanelLoading || !_chkAppPanel.Checked) { UpdateAppPanelInfo(); return; }
+            int delta = (int)_numAppPanelH.Value - _cfg.AppPanelHeight;
+            _cfg.AppPanelHeight = (int)_numAppPanelH.Value;
+            _numH.Value = Math.Clamp((int)_numH.Value - delta, (int)_numH.Minimum, (int)_numH.Maximum);
+            UpdateAppPanelInfo();
+        };
+        return grp;
+    }
+
+    private void LoadAppPanel()
+    {
+        _appPanelLoading = true;
+        try
+        {
+            _chkAppPanel.Checked = _cfg.AppPanelEnabled;
+            int panel = _cfg.AppPanelHeight > 0 ? _cfg.AppPanelHeight : Math.Max(16, (int)_numH.Value / 2);
+            _numAppPanelH.Value = Math.Clamp(panel, (int)_numAppPanelH.Minimum, (int)_numAppPanelH.Maximum);
+        }
+        finally { _appPanelLoading = false; }
+        UpdateAppPanelInfo();
+    }
+
+    private void UpdateAppPanelInfo()
+    {
+        if (_lblAppPanelInfo == null) return;
+        bool on = _chkAppPanel.Checked;
+        _numAppPanelH.Enabled = on;
+        int w = (int)_numW.Value, h = (int)_numH.Value, p = (int)_numAppPanelH.Value;
+        _lblAppPanelInfo.Text = on
+            ? $"Экран {w}×{h + p}: курсы {w}×{h} сверху, блок {w}×{p} снизу. «Высота» холста выше — это только зона курсов. " +
+              "QR стоит неподвижно, вокруг него каждые ~2.5 с вспышка и бегущий огонёк."
+            : "Выключено. Включите для вертикального табло: экран делится — курсы сверху, QR на скачивание приложения снизу.";
     }
 
     // ─── Режим «Аэропорт» — двустороннее табло ───────────────────────────────
@@ -1836,6 +1930,7 @@ internal sealed class SettingsForm : Form
         if (w is null || h is null || w <= 0 || h <= 0 || _cfg.DoubleSidedEnabled) return false;
         bool swap = _cmbRotate.SelectedIndex is 1 or 3;      // 90° / 270°
         int cw = swap ? h.Value : w.Value, ch = swap ? w.Value : h.Value;
+        if (_chkAppPanel.Checked) ch -= (int)_numAppPanelH.Value;   // холст = экран минус блок приложения
         _numW.Value = Math.Clamp(cw, (int)_numW.Minimum, (int)_numW.Maximum);
         _numH.Value = Math.Clamp(ch, (int)_numH.Minimum, (int)_numH.Maximum);
         _lblConnTestResult.Text += $"  Размер панели с карты: {w}×{h} — подставлен.";
@@ -2684,6 +2779,7 @@ internal sealed class SettingsForm : Form
         _numH.Value = Math.Clamp(_cfg.CanvasHeight, 8, 4096);
         _cmbRotate.SelectedIndex = _cfg.Rotate switch { 90 => 1, 180 => 2, 270 => 3, _ => 0 };
         LoadAirport();
+        LoadAppPanel();
 
         // Service
         _cmbRunMode.SelectedItem = _cfg.RunMode;
@@ -2782,6 +2878,8 @@ internal sealed class SettingsForm : Form
     {
         _cfg.CanvasWidth = (int)_numW.Value;
         _cfg.CanvasHeight = (int)_numH.Value;
+        _cfg.AppPanelEnabled = _chkAppPanel.Checked;
+        _cfg.AppPanelHeight = (int)_numAppPanelH.Value;
         PullAirport();
         if (_cfg.DoubleSidedEnabled)
         {
@@ -2793,8 +2891,9 @@ internal sealed class SettingsForm : Form
         _cfg.Rotate = _cmbRotate.SelectedIndex switch { 1 => 90, 2 => 180, 3 => 270, _ => 0 };
         // The card receives the rotated picture, so for 90°/270° its screen is the swapped canvas.
         bool swap = _cfg.Rotate is 90 or 270;
-        _cfg.ScreenWidth = swap ? _cfg.CanvasHeight : _cfg.CanvasWidth;
-        _cfg.ScreenHeight = swap ? _cfg.CanvasWidth : _cfg.CanvasHeight;
+        // Блок приложения приклеен к холсту снизу — экран карты выше на его высоту.
+        _cfg.ScreenWidth = swap ? _cfg.TotalHeight : _cfg.CanvasWidth;
+        _cfg.ScreenHeight = swap ? _cfg.CanvasWidth : _cfg.TotalHeight;
     }
 
     private bool CollectForm()
