@@ -29,30 +29,32 @@ namespace LedImageUpdaterService.Services.AppPanel;
 public sealed class AppPanelOptions
 {
     public bool Enabled { get; set; }
-    /// <summary>Высота блока, px. 0 = авто (≈1.45 × ширины).</summary>
+    /// <summary>Высота блока, px. 0 = авто (≈1.6 × ширины).</summary>
     public int Height { get; set; }
     /// <summary>"bottom" (по умолчанию) или "top".</summary>
     public string Position { get; set; } = "bottom";
     /// <summary>Картинка QR (путь от папки приложения). Сам QR не анимируется — всегда читается.</summary>
     public string QrFile { get; set; } = "content/common/qr-app.png";
-    public string Title1 { get; set; } = "СКАЧАЙТЕ";
-    public string Title2 { get; set; } = "ПРИЛОЖЕНИЕ";
-    /// <summary>Подпись под QR. Пусто — без подписи.</summary>
-    public string Footer { get; set; } = "App Store · Google Play";
+    /// <summary>Логотип над заголовком (путь от папки приложения). Пусто — без логотипа.</summary>
+    public string LogoFile { get; set; } = "content/common/logo.png";
+    public string Title1 { get; set; } = "Скачайте";
+    public string Title2 { get; set; } = "приложение";
+    /// <summary>Значки App Store и Google Play под QR.</summary>
+    public bool Badges { get; set; } = true;
     /// <summary>Как часто «вспыхивает» привлекающая анимация, секунды.</summary>
     public double PeriodSec { get; set; } = 2.5;
     public string Accent { get; set; } = "#F58220";
-    public string Background { get; set; } = "#000000";
+    public string Background { get; set; } = "#0B0B0E";
     /// <summary>Цветов в палитре GIF (QR с градиентом — нужно больше обычного).</summary>
     public int Colors { get; set; } = 128;
 
-    public int ResolveHeight(int width) => Height > 0 ? Height : (int)Math.Round(width * 1.45);
+    public int ResolveHeight(int width) => Height > 0 ? Height : (int)Math.Round(width * 1.6);
 }
 
 /// <summary>
 /// Приклеивает к готовой картинке курсов блок с QR и делает GIF-петлю. QR стоит неподвижно на белой
-/// карточке; вокруг неё бежит оранжевый огонёк, а каждые <see cref="AppPanelOptions.PeriodSec"/> секунд
-/// заголовок «подпрыгивает» с перекраской, от карточки расходится волна и мигают стрелки «вниз».
+/// карточке; каждые <see cref="AppPanelOptions.PeriodSec"/> секунд уголки-«видоискатель» защёлкиваются,
+/// вспыхивает свечение, по карточке проходит линия сканирования, по заголовку — блик.
 /// Если курсы уже анимированы (прокрутка, заставка), их кадры сохраняются, блок рисуется поверх таймлайна.
 /// </summary>
 public static class AppPanelAnimator
@@ -69,7 +71,14 @@ public static class AppPanelAnimator
 
         var qrPath = Path.IsPathRooted(o.QrFile) ? o.QrFile : Path.Combine(root, o.QrFile);
         using var qr = await Image.LoadAsync<Rgba32>(qrPath, ct);
-        using var panel = new PanelRenderer(w, ph, qr, o);
+        Image<Rgba32>? logo = null;
+        if (!string.IsNullOrWhiteSpace(o.LogoFile))
+        {
+            var lp = Path.IsPathRooted(o.LogoFile) ? o.LogoFile : Path.Combine(root, o.LogoFile);
+            if (File.Exists(lp)) logo = await Image.LoadAsync<Rgba32>(lp, ct);
+        }
+        using var _logo = logo;
+        using var panel = new PanelRenderer(w, ph, qr, logo, o);
 
         // Таймлайн: кадры курсов (или один «вечный» кадр) режутся на шаги ≤ StepMs, чтобы блок жил плавно.
         var boardFrames = new List<(int Index, int DelayMs)>();
@@ -164,207 +173,349 @@ public static class AppPanelAnimator
         finally { try { File.Delete(temp); } catch { } }
     }
 
-    /// <summary>Рисует блок для фазы 0..1 внутри цикла. Всё неподвижное строится один раз.</summary>
+    /// <summary>
+    /// Рисует блок для фазы 0..1 внутри цикла. Современный вид: тёмный градиент, QR на белой карточке
+    /// с мягким оранжевым свечением, «видоискатель» по углам, значки App Store / Google Play.
+    /// Каждый цикл: уголки «защёлкиваются» на QR, свечение вспыхивает, по карточке проходит линия
+    /// сканирования, по заголовку — блик. Неподвижное строится один раз.
+    /// </summary>
     private sealed class PanelRenderer : IDisposable
     {
         private const int TitleOs = 3;   // заголовок рисуется крупнее и ужимается — чище при масштабировании
 
         private readonly int _w, _h;
-        private readonly Color _accent, _bg;
-        private readonly Image<Rgba32> _static;          // фон, рамка карточки, QR, подпись
-        private readonly Image<Rgba32>? _title, _titleFlash;
-        private readonly RectangleF _titleBox;
+        private readonly Color _accent;
+        private readonly Image<Rgba32> _bgLayer;          // фон, разделитель, значки магазинов
+        private readonly Image<Rgba32> _cardLayer;        // белая карточка с QR
+        private readonly Image<Rgba32> _glow;             // размытое свечение под карточкой
+        private readonly Point _glowAt;
+        private readonly Image<Rgba32>? _title;
+        private readonly Point _titleAt;
         private readonly RectangleF _card;
-        private readonly float _radius, _border;
-        private readonly List<PointF> _ring;              // точки по контуру рамки
-        private readonly float[] _ringLen;                // накопленная длина по контуру
-        private readonly RectangleF _arrows;               // зона стрелок между заголовком и QR (может быть пустой)
+        private readonly float _radius, _gap, _stroke;
 
-        public PanelRenderer(int w, int h, Image<Rgba32> qr, AppPanelOptions o)
+        public PanelRenderer(int w, int h, Image<Rgba32> qr, Image<Rgba32>? logo, AppPanelOptions o)
         {
             _w = w; _h = h;
             _accent = ParseColor(o.Accent) ?? Color.FromRgb(0xF5, 0x82, 0x20);
-            _bg = ParseColor(o.Background) ?? Color.Black;
+            var bg = ParseColor(o.Background) ?? Color.FromRgb(0x0B, 0x0B, 0x0E);
 
-            float pad = MathF.Max(1, MathF.Round(w * 0.05f));
-            _border = MathF.Max(1, MathF.Round(w * 0.025f));
+            float pad = MathF.Max(2, MathF.Round(w * 0.06f));
+            _stroke = MathF.Max(1.5f, MathF.Round(w * 0.018f * 2) / 2);
+            _gap = MathF.Max(2, MathF.Round(w * 0.025f));               // зазор карточка ↔ уголки
 
-            // Вертикальная раскладка: заголовок | стрелки | карточка с QR | подпись.
-            bool hasFooter = !string.IsNullOrWhiteSpace(o.Footer) && h >= w * 1.25f;
-            float titleH = MathF.Round(Math.Clamp(h * 0.2f, 8, w * 0.42f));
-            float footerH = hasFooter ? MathF.Round(Math.Clamp(h * 0.075f, 5, w * 0.12f)) : 0;
-            float cardMax = MathF.Min(w - 2 * pad - 2 * _border, h - titleH - footerH - 2 * pad - 2 * _border);
-            float card = MathF.Max(8, MathF.Floor(cardMax));
-            float free = h - titleH - footerH - card - 2 * _border - pad;   // остаток высоты — под стрелки
-            float arrowsH = free >= 6 ? MathF.Min(free - pad / 2, w * 0.14f) : 0;
+            // Раскладка сверху вниз: заголовок | карточка с QR (+ уголки) | значки магазинов.
+            bool badges = o.Badges && h >= w * 1.15f;
+            float titleH = MathF.Round(Math.Clamp(h * 0.16f, 10, w * 0.36f));
+            float badgeH = badges ? MathF.Round(Math.Clamp(w * 0.16f, 10, h * 0.11f)) : 0;
+            float frame = _gap + _stroke;                                // уголки вокруг карточки
+            float logoH = logo is not null ? MathF.Round(Math.Clamp(h * 0.08f, 10, w * 0.2f)) : 0;
+            float avail = h - logoH - (logoH > 0 ? pad * 0.4f : 0) - titleH - badgeH - 2 * frame - pad * (badges ? 2.0f : 1.5f);
+            float card = MathF.Floor(MathF.Max(8, MathF.Min(w - 2 * pad - 2 * frame, avail)));
+            float slack = MathF.Max(0, avail - card);                    // лишняя высота — поровну в зазоры
 
-            float y = pad / 2;
-            _titleBox = new RectangleF(pad, y, w - 2 * pad, titleH);
-            y += titleH;
-            _arrows = arrowsH > 0 ? new RectangleF(0, y + (free - arrowsH) / 2 - pad / 4, w, arrowsH) : RectangleF.Empty;
-            y += MathF.Max(0, free) + _border;
+            float y = pad * 0.7f + slack * 0.25f;
+            var logoBox = new RectangleF(pad, y, w - 2 * pad, logoH);
+            if (logoH > 0) y += logoH + pad * 0.4f;
+            var titleBox = new RectangleF(pad * 0.6f, y, w - 1.2f * pad, titleH);
+            y += titleH + pad * 0.5f + slack * 0.25f + frame;
             _card = new RectangleF(MathF.Round((w - card) / 2), MathF.Round(y), card, card);
-            _radius = MathF.Max(1, card * 0.06f);
+            y += card + frame + pad * 0.6f + slack * 0.25f;
+            var badgeRow = new RectangleF(pad * 0.6f, MathF.Round(y), w - 1.2f * pad, badgeH);
+            _radius = MathF.Max(2, card * 0.09f);
 
-            _static = new Image<Rgba32>(w, h, _bg);
-            var cardPath = RoundedRect(_card, _radius);
-            _static.Mutate(c =>
+            // ── фон: вертикальный градиент + тонкий разделитель от курсов ──
+            _bgLayer = new Image<Rgba32>(w, h, bg);
+            var bottom = Blend(bg, _accent, 0.07f);
+            _bgLayer.Mutate(c =>
             {
-                c.Fill(Color.White, cardPath);
-                c.Draw(_accent.WithAlpha(0.35f), _border, RoundedRect(Inflate(_card, _border / 2), _radius + _border / 2));
+                c.Fill(new LinearGradientBrush(new PointF(0, 0), new PointF(0, h), GradientRepetitionMode.None,
+                    new ColorStop(0, bg), new ColorStop(0.55f, bg), new ColorStop(1, bottom)),
+                    new RectangularPolygon(0, 0, w, h));
+                c.Fill(new LinearGradientBrush(new PointF(0, 0), new PointF(w, 0), GradientRepetitionMode.None,
+                    new ColorStop(0, _accent.WithAlpha(0)), new ColorStop(0.5f, _accent), new ColorStop(1, _accent.WithAlpha(0))),
+                    new RectangularPolygon(0, 0, w, MathF.Max(1, MathF.Round(h * 0.006f))));
             });
+            if (badges) DrawBadges(_bgLayer, badgeRow);
+            if (logo is not null && logoH > 0)
+            {
+                using var l = logo.Clone(c => c.Resize(new ResizeOptions
+                {
+                    Size = new Size((int)logoBox.Width, (int)logoH), Mode = ResizeMode.Max, Sampler = KnownResamplers.Bicubic,
+                }));
+                _bgLayer.Mutate(c => c.DrawImage(l, new Point((int)(logoBox.X + (logoBox.Width - l.Width) / 2), (int)logoBox.Y), 1f));
+            }
 
-            // QR внутри карточки с белым полем (quiet zone), пиксели модулей — чёткие.
-            int inset = (int)MathF.Max(1, MathF.Round(card * 0.04f));
+            // ── свечение под карточкой ──
+            int gr = (int)MathF.Max(3, card * 0.08f);
+            _glow = new Image<Rgba32>((int)card + 4 * gr, (int)card + 4 * gr);
+            var glowRect = new RectangleF(2 * gr, 2 * gr, card, card);
+            _glow.Mutate(c => c.Fill(_accent, RoundedRect(Inflate(glowRect, gr * 0.3f), _radius + gr * 0.3f)).GaussianBlur(gr * 0.6f));
+            _glowAt = new Point((int)_card.X - 2 * gr, (int)_card.Y - 2 * gr);
+
+            // ── карточка с QR (белое поле = quiet zone) ──
+            _cardLayer = new Image<Rgba32>((int)card, (int)card);
+            int inset = (int)MathF.Max(2, MathF.Round(card * 0.07f));
             int qs = (int)card - 2 * inset;
+            _cardLayer.Mutate(c => c.Fill(Color.White, RoundedRect(new RectangleF(0, 0, card, card), _radius)));
             using (var q = qr.Clone(c => c.Resize(new ResizeOptions
                    {
                        Size = new Size(qs, qs), Mode = ResizeMode.Pad, PadColor = Color.White,
                        Sampler = qs >= qr.Width ? KnownResamplers.NearestNeighbor : KnownResamplers.Bicubic,
                    })))
-                _static.Mutate(c => c.DrawImage(q, new Point((int)_card.X + inset, (int)_card.Y + inset), 1f));
+                _cardLayer.Mutate(c => c.DrawImage(q, new Point(inset, inset), 1f));
 
-            if (hasFooter)
-            {
-                var box = new RectangleF(pad, h - footerH - pad / 2, w - 2 * pad, footerH);
-                var font = FitFont(new[] { o.Footer }, box.Width, box.Height, FontStyle.Regular);
-                if (font is not null)
-                    _static.Mutate(c => c.DrawText(new RichTextOptions(font)
-                    {
-                        Origin = new PointF(box.X + box.Width / 2, box.Y + box.Height / 2),
-                        HorizontalAlignment = HorizontalAlignment.Center,
-                        VerticalAlignment = VerticalAlignment.Center,
-                    }, o.Footer, Color.FromRgb(200, 200, 200)));
-            }
-
-            _title = BuildTitle(o.Title1, o.Title2, _accent, Color.White);
-            _titleFlash = BuildTitle(o.Title1, o.Title2, Color.White, _accent);
-
-            (_ring, _ringLen) = SampleRing(Inflate(_card, _border / 2), _radius + _border / 2, 160);
+            // ── заголовок: «Скачайте» белым, «приложение» акцентом ──
+            _title = BuildTitle(o.Title1, o.Title2, Color.White, _accent, titleBox);
+            if (_title is not null)
+                _titleAt = new Point((int)MathF.Round(titleBox.X + (titleBox.Width - _title.Width) / 2),
+                                     (int)MathF.Round(titleBox.Y + (titleBox.Height - _title.Height) / 2));
         }
 
-        private Image<Rgba32>? BuildTitle(string l1, string l2, Color c1, Color c2)
+        private static Image<Rgba32>? BuildTitle(string l1, string l2, Color c1, Color c2, RectangleF box)
         {
-            var lines = new[] { l1, l2 }.Where(s => !string.IsNullOrWhiteSpace(s)).ToArray();
+            var lines = new[] { (l1, c1), (l2, c2) }.Where(x => !string.IsNullOrWhiteSpace(x.Item1)).ToArray();
             if (lines.Length == 0) return null;
-            float bw = _titleBox.Width * TitleOs, bh = _titleBox.Height * TitleOs;
-            // Запас по ширине под «подпрыгивание» (×1.1), чтобы буквы не обрезались краем.
-            var font = FitFont(lines, bw / 1.12f, bh / lines.Length * 0.92f, FontStyle.Bold, lines.Length);
-            if (font is null) return null;
-            var img = new Image<Rgba32>((int)bw, (int)bh);
-            float lineH = bh / lines.Length;
-            img.Mutate(c =>
+            float bw = box.Width * TitleOs, bh = box.Height * TitleOs;
+            // Первая строка крупнее (главное слово), вторая — чуть меньше.
+            float[] share = lines.Length == 2 ? new[] { 0.55f, 0.45f } : new[] { 1f };
+            var fonts = lines.Select((x, i) => FitFont(new[] { x.Item1 }, bw, bh * share[i] * 0.95f, FontStyle.Bold)).ToArray();
+            if (fonts.Any(f => f is null)) return null;
+            using var big = new Image<Rgba32>((int)bw, (int)bh);
+            float y = 0;
+            big.Mutate(c =>
             {
                 for (int i = 0; i < lines.Length; i++)
-                    c.DrawText(new RichTextOptions(font)
+                {
+                    float lh = bh * share[i];
+                    c.DrawText(new RichTextOptions(fonts[i]!)
                     {
-                        Origin = new PointF(bw / 2, lineH * (i + 0.5f)),
+                        Origin = new PointF(bw / 2, y + lh / 2),
                         HorizontalAlignment = HorizontalAlignment.Center,
                         VerticalAlignment = VerticalAlignment.Center,
-                    }, lines[i], i == 0 ? c1 : c2);
+                    }, lines[i].Item1, lines[i].Item2);
+                    y += lh;
+                }
             });
-            return img;
+            return big.Clone(c => c.Resize((int)box.Width, (int)box.Height, KnownResamplers.Bicubic));
         }
 
         public Image<Rgba32> Render(float t)
         {
-            var f = _static.Clone();
+            var f = _bgLayer.Clone();
 
-            // 1) Вспышка в начале цикла: 0..0.3 заголовок подпрыгивает и перекрашивается.
-            float pop = t < 0.3f ? MathF.Sin(t / 0.3f * MathF.PI) : 0f;
-            if (_title is not null)
+            // Импульс цикла: 0..0.35 быстро нарастает и плавно спадает.
+            float pulse = t < 0.35f ? MathF.Sin(t / 0.35f * MathF.PI) : 0f;
+            // Спокойное «дыхание» между импульсами, чтобы блок не замирал совсем.
+            float breathe = 0.5f + 0.5f * MathF.Cos(t * 2 * MathF.PI);
+
+            f.Mutate(c =>
             {
-                float s = 1f + 0.1f * pop;
-                int tw = Math.Max(1, (int)MathF.Round(_titleBox.Width * s));
-                int th = Math.Max(1, (int)MathF.Round(_titleBox.Height * s));
-                using var tt = _title.Clone(c => c.Resize(tw, th, KnownResamplers.Bicubic));
-                var at = new Point((int)MathF.Round(_titleBox.X + (_titleBox.Width - tw) / 2),
-                                   (int)MathF.Round(_titleBox.Y + (_titleBox.Height - th) / 2));
-                f.Mutate(c => c.DrawImage(tt, at, 1f));
-                if (pop > 0.02f && _titleFlash is not null)
-                {
-                    using var tf = _titleFlash.Clone(c => c.Resize(tw, th, KnownResamplers.Bicubic));
-                    f.Mutate(c => c.DrawImage(tf, at, Math.Clamp(pop * 1.2f, 0f, 1f)));
-                }
-            }
+                c.DrawImage(_glow, _glowAt, Math.Clamp(0.15f + 0.1f * breathe + 0.45f * pulse, 0f, 1f));
+                c.DrawImage(_cardLayer, new Point((int)_card.X, (int)_card.Y), 1f);
+            });
 
-            // 2) Стрелки «вниз к QR»: бегут сверху вниз в первой половине цикла.
-            if (_arrows.Height > 0) DrawArrows(f, t);
-
-            // 3) Волна от карточки: 0.05..0.55 расходится и гаснет.
-            if (t is > 0.05f and < 0.55f)
-            {
-                float k = (t - 0.05f) / 0.5f;
-                float grow = _border + k * MathF.Max(_border * 4, _w * 0.08f);
-                float a = (1f - k) * 0.85f;
-                f.Mutate(c => c.Draw(_accent.WithAlpha(a), MathF.Max(1, _border * (1.2f - k * 0.6f)),
-                    RoundedRect(Inflate(_card, grow), _radius + grow)));
-            }
-
-            // 4) Огонёк, бегущий по рамке: один круг за цикл, с хвостом.
-            DrawComet(f, t);
+            DrawScanLine(f, t);
+            DrawBrackets(f, pulse);
+            if (_title is not null) DrawTitle(f, t);
             return f;
         }
 
-        private void DrawComet(Image<Rgba32> f, float t)
+        /// <summary>Линия сканирования проходит карточку сверху вниз (0.05..0.6). QR остаётся читаемым.</summary>
+        private void DrawScanLine(Image<Rgba32> f, float t)
         {
-            float total = _ringLen[^1];
-            float head = t * total;
-            float tail = total * 0.35f;
-            const int segs = 28;
+            if (t is <= 0.05f or >= 0.6f) return;
+            float k = (t - 0.05f) / 0.55f;
+            k = k * k * (3 - 2 * k);                                     // плавный старт и финиш
+            float x0 = _card.X + _radius * 0.5f, x1 = _card.Right - _radius * 0.5f;
+            float ly = _card.Y + _card.Height * (0.04f + 0.92f * k);
+            float tail = _card.Height * 0.16f;
+            float fade = MathF.Min(1f, MathF.Min(k, 1 - k) * 6f);         // появляется и исчезает мягко
             f.Mutate(c =>
             {
-                for (int i = segs - 1; i >= 0; i--)
+                float top = MathF.Max(_card.Y, ly - tail);
+                c.Fill(new LinearGradientBrush(new PointF(0, top), new PointF(0, ly), GradientRepetitionMode.None,
+                        new ColorStop(0, _accent.WithAlpha(0)), new ColorStop(1, _accent.WithAlpha(0.28f * fade))),
+                    new RectangularPolygon(x0, top, x1 - x0, ly - top));
+                c.DrawLine(_accent.WithAlpha(0.9f * fade), MathF.Max(1, _stroke * 0.8f), new PointF(x0, ly), new PointF(x1, ly));
+            });
+        }
+
+        /// <summary>Уголки «видоискателя»: на импульсе отходят и защёлкиваются обратно, ярче.</summary>
+        private void DrawBrackets(Image<Rgba32> f, float pulse)
+        {
+            float off = _gap + _stroke / 2 + pulse * _gap * 1.2f;
+            var r = Inflate(_card, off);
+            float len = _card.Width * 0.2f;
+            float rad = MathF.Min(_radius + off * 0.5f, len * 0.6f);
+            var col = Blend(_accent, Color.White, 0.35f * pulse).WithAlpha(0.85f + 0.15f * pulse);
+            f.Mutate(c =>
+            {
+                foreach (var (cx, cy, sx, sy) in new[]
+                         { (r.Left, r.Top, 1, 1), (r.Right, r.Top, -1, 1), (r.Right, r.Bottom, -1, -1), (r.Left, r.Bottom, 1, -1) })
                 {
-                    float d0 = head - tail * (i + 1) / segs, d1 = head - tail * i / segs;
-                    float a = 1f - (float)i / segs;
-                    var col = i < 3 ? Color.White : _accent.WithAlpha(MathF.Min(1f, a * 1.3f));
-                    c.DrawLine(col, MathF.Max(1.5f, _border * (1f + 0.8f * a)), PointAt(d0), PointAt((d0 + d1) / 2), PointAt(d1));
+                    // Г-образный уголок со скруглением: вертикальный штрих → дуга → горизонтальный штрих.
+                    var pts = new List<PointF> { new(cx, cy + sy * len) };
+                    for (int i = 0; i <= 6; i++)
+                    {
+                        float a = MathF.PI / 2 * i / 6;
+                        pts.Add(new PointF(cx + sx * rad * (1 - MathF.Cos(a)), cy + sy * rad * (1 - MathF.Sin(a))));
+                    }
+                    pts.Add(new PointF(cx + sx * len, cy));
+                    c.DrawLine(col, _stroke, pts.ToArray());
                 }
             });
         }
 
-        private void DrawArrows(Image<Rgba32> f, float t)
+        /// <summary>Заголовок с бликом: светлая косая полоса пробегает по буквам (0.15..0.65).</summary>
+        private void DrawTitle(Image<Rgba32> f, float t)
         {
-            const int n = 2;
-            float cx = _w / 2f;
-            float aw = MathF.Min(_w * 0.16f, _arrows.Height * 1.6f);
-            float stepY = _arrows.Height / (n + 0.5f);
-            float stroke = MathF.Max(1, _arrows.Height * 0.14f);
-            f.Mutate(c =>
+            var img = _title!;
+            if (t is <= 0.15f or >= 0.65f)
             {
-                for (int i = 0; i < n; i++)
+                f.Mutate(c => c.DrawImage(img, _titleAt, 1f));
+                return;
+            }
+            float k = (t - 0.15f) / 0.5f;
+            using var lit = img.Clone();
+            int iw = lit.Width, ih = lit.Height;
+            float band = MathF.Max(3, iw * 0.18f);
+            float center = -band + k * (iw + 2 * band + ih);
+            lit.ProcessPixelRows(acc =>
+            {
+                for (int y = 0; y < acc.Height; y++)
                 {
-                    // Каждая стрелка загорается по очереди, затем всё гаснет до спокойного уровня.
-                    float local = t * 2.2f - i * 0.25f;
-                    float lit = local is > 0 and < 1 ? MathF.Sin(local * MathF.PI) : 0f;
-                    float a = 0.3f + 0.7f * lit;
-                    float y0 = _arrows.Y + stepY * (i + 0.25f) + lit * stroke;
-                    c.DrawLine(_accent.WithAlpha(a), stroke,
-                        new PointF(cx - aw / 2, y0), new PointF(cx, y0 + aw * 0.4f), new PointF(cx + aw / 2, y0));
+                    var row = acc.GetRowSpan(y);
+                    for (int x = 0; x < row.Length; x++)
+                    {
+                        if (row[x].A == 0) continue;
+                        float d = (x + (ih - y) * 0.6f - center) / band;
+                        float a = MathF.Exp(-d * d * 2.5f) * 0.85f;
+                        if (a < 0.01f) continue;
+                        row[x] = new Rgba32(
+                            (byte)(row[x].R + (255 - row[x].R) * a),
+                            (byte)(row[x].G + (255 - row[x].G) * a),
+                            (byte)(row[x].B + (255 - row[x].B) * a), row[x].A);
+                    }
                 }
             });
+            f.Mutate(c => c.DrawImage(lit, _titleAt, 1f));
         }
 
-        private PointF PointAt(float d)
+        // ── значки магазинов ──────────────────────────────────────────────────
+
+        private void DrawBadges(Image<Rgba32> img, RectangleF row)
         {
-            float total = _ringLen[^1];
-            d = ((d % total) + total) % total;
-            int i = Array.BinarySearch(_ringLen, d);
-            if (i < 0) i = ~i;
-            i = Math.Clamp(i, 1, _ringLen.Length - 1);
-            float seg = _ringLen[i] - _ringLen[i - 1];
-            float k = seg > 0 ? (d - _ringLen[i - 1]) / seg : 0;
-            var a = _ring[i - 1]; var b = _ring[i];
-            return new PointF(a.X + (b.X - a.X) * k, a.Y + (b.Y - a.Y) * k);
+            float gap = MathF.Max(2, row.Width * 0.04f);
+            float bw = (row.Width - gap) / 2;
+            DrawBadge(img, new RectangleF(row.X, row.Y, bw, row.Height), "App Store", DrawAppleIcon);
+            DrawBadge(img, new RectangleF(row.X + bw + gap, row.Y, bw, row.Height), "Google Play", DrawPlayIcon);
+        }
+
+        private static void DrawBadge(Image<Rgba32> img, RectangleF r, string text,
+            Action<Image<Rgba32>, RectangleF> icon)
+        {
+            // Рисуем в 3× и ужимаем — тонкие линии и мелкий текст остаются гладкими.
+            const int s = 3;
+            int bw = (int)MathF.Round(r.Width * s), bh = (int)MathF.Round(r.Height * s);
+            using var big = new Image<Rgba32>(bw, bh);
+            var box = new RectangleF(s * 0.5f, s * 0.5f, bw - s, bh - s);
+            float rad = bh * 0.24f;
+            big.Mutate(c =>
+            {
+                c.Fill(Color.FromRgb(0x1C, 0x1C, 0x1F), RoundedRect(box, rad));
+                c.Draw(Color.FromRgb(0x6E, 0x6E, 0x73), MathF.Max(1, s * 0.6f), RoundedRect(box, rad));
+            });
+            float isz = bh * 0.58f;
+            float px = bh * 0.22f;
+            icon(big, new RectangleF(px, (bh - isz) / 2, isz, isz));
+            float tx = px + isz + bh * 0.16f;
+            var font = FitFont(new[] { text }, bw - tx - px * 0.8f, bh * 0.5f, FontStyle.Bold);
+            if (font is not null)
+                big.Mutate(c => c.DrawText(new RichTextOptions(font)
+                {
+                    Origin = new PointF(tx, bh / 2f),
+                    VerticalAlignment = VerticalAlignment.Center,
+                }, text, Color.White));
+            using var small = big.Clone(c => c.Resize((int)MathF.Round(r.Width), (int)MathF.Round(r.Height), KnownResamplers.Bicubic));
+            img.Mutate(c => c.DrawImage(small, new Point((int)MathF.Round(r.X), (int)MathF.Round(r.Y)), 1f));
+        }
+
+        // Контур яблока (24×24), свободная векторная форма для значка магазина.
+        private const string ApplePath =
+            "M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 " +
+            "1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 " +
+            "1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857" +
+            "-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09z" +
+            "M15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 " +
+            "3.714 1.338.104 2.715-.688 3.559-1.701";
+
+        private static void DrawAppleIcon(Image<Rgba32> img, RectangleF r)
+        {
+            if (!SixLabors.ImageSharp.Drawing.Path.TryParseSvgPath(NormalizeSvgPath(ApplePath), out var path)) return;
+            float k = MathF.Min(r.Width, r.Height) / 24f;
+            var m = System.Numerics.Matrix3x2.CreateScale(k) *
+                    System.Numerics.Matrix3x2.CreateTranslation(r.X + (r.Width - 24 * k) / 2, r.Y + (r.Height - 24 * k) / 2);
+            img.Mutate(c => c.Fill(Color.White, path.Transform(m)));
+        }
+
+        /// <summary>
+        /// Разбирает сжатую запись SVG-пути («2.04.027», «-.948», повтор команды без буквы) в явную:
+        /// каждое число через пробел и буква перед каждой группой — так её понимает парсер ImageSharp.
+        /// </summary>
+        private static string NormalizeSvgPath(string d)
+        {
+            var tokens = System.Text.RegularExpressions.Regex.Matches(d, @"[A-Za-z]|-?(?:\d+\.\d*|\.\d+|\d+)")
+                .Select(m => m.Value).ToList();
+            var sb = new System.Text.StringBuilder();
+            char cmd = ' ';
+            int i = 0;
+            while (i < tokens.Count)
+            {
+                if (char.IsLetter(tokens[i][0])) { cmd = tokens[i][0]; i++; if (cmd is 'z' or 'Z') { sb.Append(cmd).Append(' '); continue; } }
+                int n = char.ToLowerInvariant(cmd) switch { 'm' or 'l' or 't' => 2, 'h' or 'v' => 1, 's' or 'q' => 4, 'c' => 6, 'a' => 7, _ => 0 };
+                if (n == 0 || i + n > tokens.Count) break;
+                sb.Append(cmd).Append(' ').Append(string.Join(' ', tokens.Skip(i).Take(n))).Append(' ');
+                i += n;
+                if (cmd == 'm') cmd = 'l'; else if (cmd == 'M') cmd = 'L';   // повтор после M — это линия
+            }
+            return sb.ToString().Trim();
+        }
+
+        /// <summary>Четырёхцветный треугольник «Play»: синий слева, зелёный сверху, красный снизу, жёлтый справа.</summary>
+        private static void DrawPlayIcon(Image<Rgba32> img, RectangleF r)
+        {
+            float s = MathF.Min(r.Width, r.Height);
+            float x = r.X + (r.Width - s * 0.86f) / 2, y = r.Y;
+            PointF P(float u, float v) => new(x + u * s, y + v * s);
+            var a = P(0, 0); var b = P(0, 1); var tip = P(0.86f, 0.5f);
+            var m = P(0.5f, 0.5f);
+            var q1 = P(0.86f * 0.62f, 0.5f * 0.62f);                       // на верхнем ребре
+            var q2 = P(0.86f * 0.62f, 1 - 0.5f * 0.62f);                   // на нижнем ребре
+            img.Mutate(c =>
+            {
+                c.Fill(Color.FromRgb(0x00, 0xA0, 0xFF), new Polygon(new LinearLineSegment(a, m, b)));
+                c.Fill(Color.FromRgb(0x00, 0xD8, 0x6F), new Polygon(new LinearLineSegment(a, q1, m)));
+                c.Fill(Color.FromRgb(0xFF, 0x3A, 0x44), new Polygon(new LinearLineSegment(b, m, q2)));
+                c.Fill(Color.FromRgb(0xFF, 0xD1, 0x09), new Polygon(new LinearLineSegment(q1, tip, q2, m)));
+            });
         }
 
         public void Dispose()
         {
-            _static.Dispose();
+            _bgLayer.Dispose();
+            _cardLayer.Dispose();
+            _glow.Dispose();
             _title?.Dispose();
-            _titleFlash?.Dispose();
         }
+    }
+
+    private static Color Blend(Color a, Color b, float k)
+    {
+        var x = a.ToPixel<Rgba32>(); var y = b.ToPixel<Rgba32>();
+        return Color.FromRgba(
+            (byte)(x.R + (y.R - x.R) * k), (byte)(x.G + (y.G - x.G) * k),
+            (byte)(x.B + (y.B - x.B) * k), (byte)(x.A + (y.A - x.A) * k));
     }
 
     // ─── геометрия и шрифты ───────────────────────────────────────────────────

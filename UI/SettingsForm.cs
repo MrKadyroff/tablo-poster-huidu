@@ -242,8 +242,8 @@ internal sealed class SettingsForm : Form
         tabs.TabPages.Add(BuildDisplayTab());
         _designTab = BuildDesignTab();
         tabs.TabPages.Add(_designTab);
+        tabs.TabPages.Add(BuildConnectionTab());   // шаги 1–5 идут по порядку, как в «С чего начать»
         tabs.TabPages.Add(BuildServiceTab());
-        tabs.TabPages.Add(BuildConnectionTab());
         tabs.TabPages.Add(BuildAdvancedTab());
         tabs.TabPages.Add(BuildLogTab());
         tabs.TabPages.Add(BuildWikiTab());
@@ -311,7 +311,7 @@ internal sealed class SettingsForm : Form
 
     private TabPage BuildCurrenciesTab()
     {
-        var tab = new TabPage("Валюты") { Padding = new Padding(8) };
+        var tab = new TabPage("① Валюты") { Padding = new Padding(8) };
 
         var note = new Label
         {
@@ -446,7 +446,7 @@ internal sealed class SettingsForm : Form
 
     private TabPage BuildHeadersTab()
     {
-        var tab = new TabPage("Заголовки") { Padding = new Padding(8) };
+        var tab = new TabPage("② Заголовки") { Padding = new Padding(8) };
 
         var note = new Label
         {
@@ -517,7 +517,7 @@ internal sealed class SettingsForm : Form
 
     private TabPage BuildDisplayTab()
     {
-        var tab = new TabPage("Размер табло") { Padding = new Padding(12) };
+        var tab = new TabPage("③ Размер табло") { Padding = new Padding(12) };
         var grp = new GroupBox { Text = "Размер холста (пикселей)", Dock = DockStyle.Top, Height = 170, Padding = new Padding(12) };
 
         _numW = MakeNumeric(8, 4096);
@@ -636,7 +636,7 @@ internal sealed class SettingsForm : Form
         int w = (int)_numW.Value, h = (int)_numH.Value, p = (int)_numAppPanelH.Value;
         _lblAppPanelInfo.Text = on
             ? $"Экран {w}×{h + p}: курсы {w}×{h} сверху, блок {w}×{p} снизу. «Высота» холста выше — это только зона курсов. " +
-              "QR стоит неподвижно, вокруг него каждые ~2.5 с вспышка и бегущий огонёк."
+              "Сверху логотип и «Скачайте приложение», QR неподвижен, под ним значки App Store / Google Play; каждые ~2.5 с — анимация вокруг QR."
             : "Выключено. Включите для вертикального табло: экран делится — курсы сверху, QR на скачивание приложения снизу.";
     }
 
@@ -773,7 +773,7 @@ internal sealed class SettingsForm : Form
 
     private TabPage BuildDesignTab()
     {
-        var tab = new TabPage("Дизайн") { Padding = new Padding(0) };
+        var tab = new TabPage("④ Дизайн") { Padding = new Padding(0) };
 
         // Editor on the left
         _editor = new LayoutEditorControl { Dock = DockStyle.Fill };
@@ -900,7 +900,6 @@ internal sealed class SettingsForm : Form
             Text = "",
         };
 
-        var spacer = new Panel { Dock = DockStyle.Top, Height = 6 };
 
         // Debounce timer for live preview while editing
         _previewDebounce = new System.Windows.Forms.Timer { Interval = 500 };
@@ -911,7 +910,6 @@ internal sealed class SettingsForm : Form
         };
 
         // Numeric controls
-        var grpFonts = new GroupBox { Text = "Размеры шрифтов", Dock = DockStyle.Top, Height = 130, Padding = new Padding(6) };
         var fonts = NumGrid();
         _numFszValue = MakeNumeric(1, 200);
         _numFszCode = MakeNumeric(1, 200);
@@ -921,9 +919,9 @@ internal sealed class SettingsForm : Form
         AddRow(fonts, "Код валюты:", _numFszCode);
         AddRow(fonts, "Заголовок:", _numFszHdr);
         AddRow(fonts, "Стрелка:", _numFszArrow);
-        grpFonts.Controls.Add(fonts);
+        var grpFonts = SideGroup("🔤 Размеры шрифтов", fonts);
 
-        var grpFlag = new GroupBox { Text = "Флаг и лого", Dock = DockStyle.Top, Height = 560, Padding = new Padding(6) };
+        // ── Флаги и логотип ──
         var flag = NumGrid();
         _numFlagW = MakeNumeric(2, 4096);
         _numFlagH = MakeNumeric(2, 4096);
@@ -935,19 +933,32 @@ internal sealed class SettingsForm : Form
         AddRow(flag, "Скругление:", _numFlagRadius);
         AddRow(flag, "Лого ширина:", _numLogoW);
         AddRow(flag, "Лого высота:", _numLogoH);
-
         _chkFlagOnTop = new CheckBox { Text = "Флаг поверх всего", AutoSize = true };
         _chkLogoOnTop = new CheckBox { Text = "Лого поверх всего", AutoSize = true };
-        _chkShine = new CheckBox { Text = "Сияние флагов (GIF)", AutoSize = true };
-        _chkTicker = new CheckBox { Text = "Бегущая строка сверху (GIF)", AutoSize = true };
-        _chkSplash = new CheckBox { Text = "Заставка с логотипом (GIF)", AutoSize = true };
-        foreach (var chk in new[] { _chkFlagOnTop, _chkLogoOnTop, _chkShine, _chkTicker, _chkSplash })
-        {
-            chk.CheckedChanged += (_, _) => OnDesignNumericChanged();
-            flag.Controls.Add(chk, 0, flag.RowCount);
-            flag.SetColumnSpan(chk, 2);
-            flag.RowCount++;
-        }
+        AddWide(flag, _chkFlagOnTop);
+        AddWide(flag, _chkLogoOnTop);
+        var grpFlag = SideGroup("🏳 Флаги и логотип", flag, "Положение лого — мышью в макете слева.");
+
+        // ── Прокрутка валют: закреплённые строки стоят, остальные едут под ними ──
+        var scroll = NumGrid();
+        _chkScroll = new CheckBox { Text = "Прокрутка остальных валют (GIF)", AutoSize = true };
+        AddWide(scroll, _chkScroll);
+        _txtScrollPinned = new TextBox { Width = 160 };
+        _txtScrollPinned.TextChanged += (_, _) => OnDesignNumericChanged();
+        _numScrollSpeed = new NumericUpDown { Minimum = 0.5m, Maximum = 8m, DecimalPlaces = 1, Increment = 0.5m, Width = 100 };
+        _numScrollSpeed.ValueChanged += (_, _) => OnDesignNumericChanged();
+        AddRow(scroll, "Закреплённые:", _txtScrollPinned);
+        AddRow(scroll, "Скорость, px/кадр:", _numScrollSpeed);
+        var grpScroll = SideGroup("↕ Прокрутка валют", scroll,
+            "Для 1 колонки. Закреплённые коды через запятую (напр. USD, EUR, RUB, CNY) стоят сверху, остальные валюты точки прокручиваются под ними.");
+
+        // ── Анимация (GIF): сияние, бегущая строка, заставка ──
+        var anim = NumGrid();
+        _chkShine = new CheckBox { Text = "Сияние флагов", AutoSize = true };
+        _chkTicker = new CheckBox { Text = "Бегущая строка сверху", AutoSize = true };
+        _chkSplash = new CheckBox { Text = "Заставка с логотипом", AutoSize = true };
+        AddWide(anim, _chkShine);
+        AddWide(anim, _chkTicker);
 
         // Ticker speed: the slider tops out at the speed the point already runs at,
         // so it can only make the band slower (and easier to read).
@@ -961,46 +972,36 @@ internal sealed class SettingsForm : Form
             LargeChange = 5,
             AutoSize = false,
             Height = 34,
-            Dock = DockStyle.Fill,
+            Width = 260,
         };
         _trkTickerSpeed.ValueChanged += (_, _) =>
         {
             UpdateTickerSpeedLabel();
             OnDesignNumericChanged();
         };
-        foreach (var c in new Control[] { _lblTickerSpeed, _trkTickerSpeed })
-        {
-            flag.Controls.Add(c, 0, flag.RowCount);
-            flag.SetColumnSpan(c, 2);
-            flag.RowCount++;
-        }
+        AddWide(anim, _lblTickerSpeed);
+        AddWide(anim, _trkTickerSpeed);
         _numTickerH = MakeNumeric(0, 4096);
         _numTickerFont = MakeNumeric(0, 4096);
         _numTickerH.ValueChanged += (_, _) => OnDesignNumericChanged();
         _numTickerFont.ValueChanged += (_, _) => OnDesignNumericChanged();
+        AddRow(anim, "Толщина (0=авто):", _numTickerH);
+        AddRow(anim, "Шрифт (0=авто):", _numTickerFont);
+
+        AddWide(anim, _chkSplash);
         _numSplashPeriod = MakeNumeric(3, 120);
         _numSplashDuration = new NumericUpDown { Minimum = 0.8m, Maximum = 60m, DecimalPlaces = 1, Increment = 0.2m, Width = 100 };
         _numSplashPeriod.ValueChanged += (_, _) => OnDesignNumericChanged();
         _numSplashDuration.ValueChanged += (_, _) => OnDesignNumericChanged();
-        _chkScroll = new CheckBox { Text = "Прокрутка остальных валют (GIF)", AutoSize = true };
-        _chkScroll.CheckedChanged += (_, _) => OnDesignNumericChanged();
-        flag.Controls.Add(_chkScroll, 0, flag.RowCount);
-        flag.SetColumnSpan(_chkScroll, 2);
-        flag.RowCount++;
-        _txtScrollPinned = new TextBox { Width = 160 };
-        _txtScrollPinned.TextChanged += (_, _) => OnDesignNumericChanged();
-        _numScrollSpeed = new NumericUpDown { Minimum = 0.5m, Maximum = 8m, DecimalPlaces = 1, Increment = 0.5m, Width = 100 };
-        _numScrollSpeed.ValueChanged += (_, _) => OnDesignNumericChanged();
-        AddRow(flag, "Закреплённые (коды):", _txtScrollPinned);
-        AddRow(flag, "Скорость, px/кадр:", _numScrollSpeed);
-        AddRow(flag, "Заставка: период, сек:", _numSplashPeriod);
-        AddRow(flag, "Заставка: длительность, сек:", _numSplashDuration);
-        AddRow(flag, "Толщина строки (0 = авто):", _numTickerH);
-        AddRow(flag, "Шрифт строки (0 = авто):", _numTickerFont);
-        grpFlag.Controls.Add(flag);
+        AddRow(anim, "Период, сек:", _numSplashPeriod);
+        AddRow(anim, "Длительность, сек:", _numSplashDuration);
+        var grpAnim = SideGroup("✨ Анимация (GIF)", anim,
+            "Любая анимация превращает картинку в GIF. С прокруткой сияние и бегущая строка не рисуются.");
+
+        foreach (var chk in new[] { _chkFlagOnTop, _chkLogoOnTop, _chkShine, _chkTicker, _chkSplash, _chkScroll })
+            chk.CheckedChanged += (_, _) => OnDesignNumericChanged();
 
         // ── Картинка / QR-код ─────────────────────────────────────────────────
-        var grpImage = new GroupBox { Text = "Картинка / QR-код", Dock = DockStyle.Top, Height = 320, Padding = new Padding(6) };
         var imgG = NumGrid();
         _chkImage = new CheckBox { Text = "Показывать картинку", AutoSize = true };
         imgG.Controls.Add(_chkImage, 0, imgG.RowCount);
@@ -1038,9 +1039,9 @@ internal sealed class SettingsForm : Form
             n.ValueChanged += (_, _) => OnDesignNumericChanged();
         foreach (var chk in new[] { _chkImage, _chkImageOnTop, _chkImageSharp })
             chk.CheckedChanged += (_, _) => OnDesignNumericChanged();
-        grpImage.Controls.Add(imgG);
+        var grpImage = SideGroup("🖼 Картинка / QR в макете", imgG,
+            "Картинка внутри зоны курсов (можно двигать мышью). Отдельный блок «Скачайте приложение» под курсами — на вкладке «Размер табло».");
 
-        var grpRows = new GroupBox { Text = "Строки", Dock = DockStyle.Top, Height = 116, Padding = new Padding(6) };
         var rowsG = NumGrid();
         _numRowsStartY = MakeNumeric(0, 4096);
         _numRowH = MakeNumeric(2, 4096);
@@ -1052,10 +1053,9 @@ internal sealed class SettingsForm : Form
         rowsG.Controls.Add(_chkRowStripes, 0, rowsG.RowCount);
         rowsG.SetColumnSpan(_chkRowStripes, 2);
         rowsG.RowCount++;
-        grpRows.Controls.Add(rowsG);
+        var grpRows = SideGroup("☰ Строки", rowsG);
 
         // ── Размещение колонок (X) — свободная раскладка ──────────────────────
-        var grpColX = new GroupBox { Text = "Размещение колонок (X)", Dock = DockStyle.Top, Height = 170, Padding = new Padding(6) };
         var colxG = NumGrid();
         _chkManualColX = new CheckBox { Text = "Задавать X колонок вручную", AutoSize = true };
         _chkManualColX.CheckedChanged += (_, _) => { ApplyColManualEnabled(); ScheduleLivePreview(); };
@@ -1074,7 +1074,7 @@ internal sealed class SettingsForm : Form
         colxG.Controls.Add(btnLogoCenter, 0, colxG.RowCount);
         colxG.SetColumnSpan(btnLogoCenter, 2);
         colxG.RowCount++;
-        grpColX.Controls.Add(colxG);
+        var grpColX = SideGroup("▥ Размещение колонок", colxG);
 
         var hint = new Label
         {
@@ -1093,28 +1093,80 @@ internal sealed class SettingsForm : Form
         }
 
         // Top-to-bottom visual order (manual-send section first).
+        // Сверху вниз: что нажимать → как отправить → настройки по темам.
+        AddSide(SectionHeader("1. Раскидка и превью"));
+        AddSide(btnAutoPoint);
+        AddSide(btnAuto);
+        AddSide(btnApi);
+        AddSide(btnPreview);
+        AddSide(btnRotated);
+        AddSide(_chkAutoPreview);
+        AddSide(_lblPreviewStatus);
+        AddSide(SectionHeader("2. Отправка на табло"));
         AddSide(btnSend);
         AddSide(_chkPermanentInternet);
         AddSide(_lblSendStatus);
         AddSide(sendHint);
-        AddSide(btnAutoPoint);
-        AddSide(btnAuto);
-        AddSide(btnApi);
-        AddSide(btnRotated);
-        AddSide(btnPreview);
-        AddSide(_chkAutoPreview);
-        AddSide(_lblPreviewStatus);
-        AddSide(spacer);
+        AddSide(SectionHeader("3. Тонкая настройка"));
+        AddSide(hint);
         AddSide(grpFonts);
-        AddSide(grpFlag);
-        AddSide(grpImage);
         AddSide(grpRows);
         AddSide(grpColX);
-        AddSide(hint);
+        AddSide(grpFlag);
+        AddSide(grpScroll);
+        AddSide(grpAnim);
+        AddSide(grpImage);
 
         tab.Controls.Add(_editor);
         tab.Controls.Add(side);
         return tab;
+    }
+
+    /// <summary>Подзаголовок раздела в боковой панели — крупный, акцентным цветом.</summary>
+    private static Label SectionHeader(string text) => new()
+    {
+        Text = text,
+        AutoSize = false,
+        Height = 26,
+        Padding = new Padding(0, 6, 0, 0),
+        ForeColor = UITheme.Accent,
+        Font = new Font("Segoe UI Semibold", 10f, FontStyle.Bold),
+    };
+
+    /// <summary>Контрол на всю ширину строки таблицы (галочка, ползунок, подсказка).</summary>
+    private static void AddWide(TableLayoutPanel grid, Control c)
+    {
+        grid.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        grid.Controls.Add(c, 0, grid.RowCount);
+        grid.SetColumnSpan(c, 2);
+        grid.RowCount++;
+    }
+
+    /// <summary>
+    /// Группа боковой панели одного вида: заголовок, при желании серая подсказка сверху, поля.
+    /// Высота подстраивается под содержимое — ничего не обрезается при другой теме/шрифте.
+    /// </summary>
+    private static GroupBox SideGroup(string title, TableLayoutPanel grid, string? hint = null)
+    {
+        var grp = new GroupBox { Text = title, Padding = new Padding(6), Height = 60 };
+        grid.Dock = DockStyle.Top;
+        grid.AutoSize = true;
+        grid.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+        grp.Controls.Add(grid);
+        if (!string.IsNullOrWhiteSpace(hint))
+        {
+            // Добавлена последней → при Dock=Top встаёт над полями.
+            grp.Controls.Add(new Label
+            {
+                Text = hint, Dock = DockStyle.Top, AutoSize = true, ForeColor = Color.Gray,
+                MaximumSize = new Size(270, 0), Padding = new Padding(0, 0, 0, 4),
+            });
+        }
+        void Fit() => grp.Height = grid.Bottom + grp.Padding.Bottom + 4;
+        grid.SizeChanged += (_, _) => Fit();
+        grid.LocationChanged += (_, _) => Fit();
+        Fit();
+        return grp;
     }
 
     private static TableLayoutPanel NumGrid()
@@ -1686,7 +1738,7 @@ internal sealed class SettingsForm : Form
 
     private TabPage BuildConnectionTab()
     {
-        var tab = new TabPage("Подключение") { Padding = new Padding(12) };
+        var tab = new TabPage("⑤ Подключение") { Padding = new Padding(12) };
         var scroll = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
         var layout = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 2, AutoSize = true };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 200));
@@ -2423,10 +2475,12 @@ internal sealed class SettingsForm : Form
             адрес чаще всего не нужно.
 
             ## Где что настраивается
-            Каждая вкладка вверху отвечает за свой этап: «Валюты» и «Заголовки» —
-            содержимое; «Размер табло» и «Дизайн» — внешний вид; «Сервис»,
-            «Подключение», «Дополнительно» — работа сервиса и связь с табло;
-            «Журнал» — что происходит сейчас.
+            Вкладки с номерами ①–⑤ — это шаги настройки по порядку:
+            ① «Валюты» и ② «Заголовки» — что показывать; ③ «Размер табло» —
+            размер, поворот и деление экрана (курсы + QR приложения);
+            ④ «Дизайн» — макет, анимация, превью и отправка; ⑤ «Подключение» —
+            связь с картой. Без номера — «Сервис», «Дополнительно» (обычно не
+            трогают), «Журнал» — что происходит сейчас.
             """),
 
         new("С чего начать (по шагам)",
@@ -2503,6 +2557,23 @@ internal sealed class SettingsForm : Form
             Ширина и высота должны точно совпадать с физическим разрешением табло
             и с настройками карты. Если размер не совпадает, картинка отобразится
             неправильно или будет отклонена картой.
+
+            ## Поворот
+            Если табло смонтировано повёрнутым — выберите поворот, макет рисуется
+            в обычной ориентации, а на карту уходит повёрнутая картинка.
+
+            ## Блок «Скачайте приложение» (QR под курсами)
+            Для вертикальных табло: экран делится на две части — сверху курсы,
+            снизу логотип, «Скачайте приложение», QR и значки App Store /
+            Google Play. QR неподвижен, вокруг него каждые ~2.5 с анимация.
+            - Сначала задайте полный размер экрана, потом поставьте галочку —
+              экран поделится пополам.
+            - После этого «Высота» холста — только зона курсов; высоту блока
+              меняйте отдельным полем (общий размер экрана не меняется).
+            - Затем на «Дизайне» нажмите «Курсы точки + раскидка».
+
+            ## Аэропорт
+            Двустороннее табло: макет одной стороны склеивается в общую картинку.
             """),
 
         new("Дизайн",
@@ -2522,9 +2593,16 @@ internal sealed class SettingsForm : Form
             - «Авто-обновление при правках» — превью перерисовывается само при
               изменениях.
 
-            ## Шрифты, флаг/лого, строки
-            Числовые поля точно настраивают размеры шрифтов (курс, код, заголовок,
-            стрелка), размеры флага и лого, старт и высоту строк.
+            ## Боковая панель — три раздела сверху вниз
+            1. Раскидка и превью — кнопки, с которых начинают.
+            2. Отправка на табло — ручная отправка и автоотправка.
+            3. Тонкая настройка — группы по темам:
+               - Размеры шрифтов; Строки; Размещение колонок;
+               - Флаги и логотип — размеры, скругление, «поверх всего»;
+               - Прокрутка валют — закреплённые коды стоят сверху
+                 (например USD, EUR, RUB, CNY), остальные прокручиваются;
+               - Анимация (GIF) — сияние флагов, бегущая строка, заставка;
+               - Картинка / QR в макете — картинка внутри зоны курсов.
 
             ## Отправить на табло
             Кнопка «Отправить на табло» вручную отправляет текущую картинку на

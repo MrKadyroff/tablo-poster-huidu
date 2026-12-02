@@ -344,7 +344,7 @@ internal static class UITheme
     {
         tabs.DrawMode = TabDrawMode.OwnerDrawFixed;
         tabs.SizeMode = TabSizeMode.Fixed;
-        tabs.ItemSize = new Size(112, 34);
+        tabs.ItemSize = new Size(124, 34);   // место под номер шага: «⑤ Подключение»
         tabs.BackColor = Bg;
 
         tabs.DrawItem += (s, e) =>
