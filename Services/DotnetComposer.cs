@@ -323,7 +323,7 @@ public sealed partial class DotnetComposer
         // exists in the single-column renderer, so a one-column board with scroll goes there.
         bool scrollSingle = gl.Scroll is { Enabled: true }
             && (gl.Columns?.Count ?? 0) <= 1 && (gl.ColumnCount ?? 1) <= 1
-            && !(gl.Columns?.Any(c => c.Scroll || c.Image) ?? false);   // per-column scroll / picture column win
+            && !(gl.Columns?.Any(c => c.Image) ?? false);   // picture column wins; pinned rows win over the column's own scroll
 
         // New unified multi-column mode (1..3 columns, free logo, per-column headers)
         if (!scrollSingle &&

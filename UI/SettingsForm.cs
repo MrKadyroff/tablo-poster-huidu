@@ -1636,6 +1636,29 @@ internal sealed class SettingsForm : Form
         int usedCols = 1;
         bool scrolled = userScroll;
         bool done = false;
+
+        // «Прокрутка остальных валют» включена: одна колонка, закреплённые строки сверху, остальные едут под ними.
+        // В колонке — закреплённые + несколько следующих, чтобы раскидка дала нормальную высоту строки;
+        // прокручиваются все валюты точки, не только эти.
+        bool pinnedMode = _chkScroll.Checked;
+        if (pinnedMode)
+        {
+            var pinned = _txtScrollPinned.Text
+                .Split(new[] { ',', ';', ' ' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(c => c.ToUpperInvariant()).Where(codes.Contains).Distinct().ToList();
+            var shown = pinned.Concat(codes.Where(c => !pinned.Contains(c)).Take(Math.Max(2, 7 - pinned.Count))).ToList();
+            wantImage = false;
+            _cfg.ColumnCount = 1;
+            _cfg.Columns = [shown];
+            _cfg.ColumnScroll = [false];
+            _cfg.ColumnImage = [false];
+            _cfg.NormalizeColumns();
+            _editor.Bind(_cfg);
+            _editor.AutoLayout();
+            done = true;
+            scrolled = false;
+        }
+
         for (int cols = wantImage ? 2 : 1; cols <= Math.Max(maxCols, wantImage ? 2 : 1) && !done; cols++)
         {
             Apply(cols, userScroll);
@@ -1668,6 +1691,7 @@ internal sealed class SettingsForm : Form
         if (wantImage) SnapImageToColumn(_cfg.ColumnCount - 1);
 
         string note = "";
+        if (pinnedMode) note += $" Прокрутка с закреплёнными: 1 колонка, сверху {_txtScrollPinned.Text.Trim()}, остальные валюты точки прокручиваются под ними.";
         if (scrolled && !userScroll) note += " Валют много — колонки прокручиваются (галочки «Скролл» стоят в каждой колонке).";
         if (err != null) note += " API недоступен — взяты последние сохранённые курсы.";
         SetPreviewStatus($"{n} валют, {_cfg.ColumnCount} кол.", false);
