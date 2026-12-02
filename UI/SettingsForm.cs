@@ -588,7 +588,8 @@ internal sealed class SettingsForm : Form
             int h = (int)_numH.Value;
             if (_chkAppPanel.Checked)
             {
-                if (_cfg.AppPanelHeight <= 0) panel = Math.Max(16, h / 2);   // впервые — экран пополам
+                // Впервые — компактная полоса: QR слева, текст справа (≈0.6 ширины), но не больше половины экрана.
+                if (_cfg.AppPanelHeight <= 0) panel = Math.Max(16, Math.Min(h / 2, (int)((int)_numW.Value * 0.6)));
                 panel = Math.Clamp(panel, 16, Math.Max(16, h - 8));
                 _appPanelLoading = true;
                 _numAppPanelH.Value = Math.Clamp(panel, (int)_numAppPanelH.Minimum, (int)_numAppPanelH.Maximum);
@@ -621,7 +622,7 @@ internal sealed class SettingsForm : Form
         try
         {
             _chkAppPanel.Checked = _cfg.AppPanelEnabled;
-            int panel = _cfg.AppPanelHeight > 0 ? _cfg.AppPanelHeight : Math.Max(16, (int)_numH.Value / 2);
+            int panel = _cfg.AppPanelHeight > 0 ? _cfg.AppPanelHeight : Math.Max(16, Math.Min((int)_numH.Value / 2, (int)((int)_numW.Value * 0.6)));
             _numAppPanelH.Value = Math.Clamp(panel, (int)_numAppPanelH.Minimum, (int)_numAppPanelH.Maximum);
         }
         finally { _appPanelLoading = false; }
@@ -636,7 +637,7 @@ internal sealed class SettingsForm : Form
         int w = (int)_numW.Value, h = (int)_numH.Value, p = (int)_numAppPanelH.Value;
         _lblAppPanelInfo.Text = on
             ? $"Экран {w}×{h + p}: курсы {w}×{h} сверху, блок {w}×{p} снизу. «Высота» холста выше — это только зона курсов. " +
-              "Сверху логотип и «Скачайте приложение», QR неподвижен, под ним значки App Store / Google Play; каждые ~2.5 с — анимация вокруг QR."
+              "Блок ниже ширины — QR слева, логотип, «Скачайте приложение» и значки App Store / Google Play справа; выше ширины — всё друг под другом. QR неподвижен, каждые ~2.5 с — анимация вокруг него."
             : "Выключено. Включите для вертикального табло: экран делится — курсы сверху, QR на скачивание приложения снизу.";
     }
 

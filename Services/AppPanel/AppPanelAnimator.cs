@@ -41,6 +41,11 @@ public sealed class AppPanelOptions
     public string Title2 { get; set; } = "приложение";
     /// <summary>Значки App Store и Google Play под QR.</summary>
     public bool Badges { get; set; } = true;
+    /// <summary>
+    /// "auto" (по умолчанию): блок шире своей высоты — QR слева, текст и значки справа; иначе всё друг под другом.
+    /// "horizontal" / "vertical" — принудительно.
+    /// </summary>
+    public string Layout { get; set; } = "auto";
     /// <summary>Как часто «вспыхивает» привлекающая анимация, секунды.</summary>
     public double PeriodSec { get; set; } = 2.5;
     public string Accent { get; set; } = "#F58220";
@@ -191,7 +196,7 @@ public static class AppPanelAnimator
         private readonly Point _glowAt;
         private readonly Image<Rgba32>? _title;
         private readonly Point _titleAt;
-        private readonly RectangleF _card;
+        private RectangleF _card;
         private readonly float _radius, _gap, _stroke;
 
         public PanelRenderer(int w, int h, Image<Rgba32> qr, Image<Rgba32>? logo, AppPanelOptions o)
@@ -200,28 +205,23 @@ public static class AppPanelAnimator
             _accent = ParseColor(o.Accent) ?? Color.FromRgb(0xF5, 0x82, 0x20);
             var bg = ParseColor(o.Background) ?? Color.FromRgb(0x0B, 0x0B, 0x0E);
 
-            float pad = MathF.Max(2, MathF.Round(w * 0.06f));
-            _stroke = MathF.Max(1.5f, MathF.Round(w * 0.018f * 2) / 2);
-            _gap = MathF.Max(2, MathF.Round(w * 0.025f));               // зазор карточка ↔ уголки
+            float m = Math.Min(w, h);
+            _stroke = MathF.Max(1.5f, MathF.Round(m * 0.018f * 2) / 2);
+            _gap = MathF.Max(2, MathF.Round(m * 0.025f));               // зазор карточка ↔ уголки
 
-            // Раскладка сверху вниз: заголовок | карточка с QR (+ уголки) | значки магазинов.
-            bool badges = o.Badges && h >= w * 1.15f;
-            float titleH = MathF.Round(Math.Clamp(h * 0.16f, 10, w * 0.36f));
-            float badgeH = badges ? MathF.Round(Math.Clamp(w * 0.16f, 10, h * 0.11f)) : 0;
-            float frame = _gap + _stroke;                                // уголки вокруг карточки
-            float logoH = logo is not null ? MathF.Round(Math.Clamp(h * 0.08f, 10, w * 0.2f)) : 0;
-            float avail = h - logoH - (logoH > 0 ? pad * 0.4f : 0) - titleH - badgeH - 2 * frame - pad * (badges ? 2.0f : 1.5f);
-            float card = MathF.Floor(MathF.Max(8, MathF.Min(w - 2 * pad - 2 * frame, avail)));
-            float slack = MathF.Max(0, avail - card);                    // лишняя высота — поровну в зазоры
-
-            float y = pad * 0.7f + slack * 0.25f;
-            var logoBox = new RectangleF(pad, y, w - 2 * pad, logoH);
-            if (logoH > 0) y += logoH + pad * 0.4f;
-            var titleBox = new RectangleF(pad * 0.6f, y, w - 1.2f * pad, titleH);
-            y += titleH + pad * 0.5f + slack * 0.25f + frame;
-            _card = new RectangleF(MathF.Round((w - card) / 2), MathF.Round(y), card, card);
-            y += card + frame + pad * 0.6f + slack * 0.25f;
-            var badgeRow = new RectangleF(pad * 0.6f, MathF.Round(y), w - 1.2f * pad, badgeH);
+            // Блок шире своей высоты — QR слева, текст и значки справа; иначе всё друг под другом.
+            bool horizontal = (o.Layout ?? "auto").ToLowerInvariant() switch
+            {
+                "horizontal" => true,
+                "vertical" => false,
+                _ => h < w * 1.05f,
+            };
+            var (logoBox, titleBox, badgeRow, badges) = horizontal
+                ? LayoutHorizontal(w, h, logo is not null, o.Badges)
+                : LayoutVertical(w, h, logo is not null, o.Badges);
+            _badgesStacked = horizontal;
+            float logoH = logoBox.Height;
+            float card = _card.Width;
             _radius = MathF.Max(2, card * 0.09f);
 
             // ── фон: вертикальный градиент + тонкий разделитель от курсов ──
@@ -236,7 +236,7 @@ public static class AppPanelAnimator
                     new ColorStop(0, _accent.WithAlpha(0)), new ColorStop(0.5f, _accent), new ColorStop(1, _accent.WithAlpha(0))),
                     new RectangularPolygon(0, 0, w, MathF.Max(1, MathF.Round(h * 0.006f))));
             });
-            if (badges) DrawBadges(_bgLayer, badgeRow);
+            if (badges) DrawBadges(_bgLayer, badgeRow, _badgesStacked);
             if (logo is not null && logoH > 0)
             {
                 using var l = logo.Clone(c => c.Resize(new ResizeOptions
@@ -270,6 +270,64 @@ public static class AppPanelAnimator
             if (_title is not null)
                 _titleAt = new Point((int)MathF.Round(titleBox.X + (titleBox.Width - _title.Width) / 2),
                                      (int)MathF.Round(titleBox.Y + (titleBox.Height - _title.Height) / 2));
+        }
+
+        private bool _badgesStacked;
+
+        /// <summary>Всё друг под другом: лого | заголовок | карточка с QR (+ уголки) | значки магазинов.</summary>
+        private (RectangleF Logo, RectangleF Title, RectangleF Badges, bool HasBadges) LayoutVertical(
+            int w, int h, bool hasLogo, bool wantBadges)
+        {
+            float pad = MathF.Max(2, MathF.Round(w * 0.06f));
+            bool badges = wantBadges && h >= w * 1.15f;
+            float titleH = MathF.Round(Math.Clamp(h * 0.16f, 10, w * 0.36f));
+            float badgeH = badges ? MathF.Round(Math.Clamp(w * 0.16f, 10, h * 0.11f)) : 0;
+            float frame = _gap + _stroke;                                // уголки вокруг карточки
+            float logoH = hasLogo ? MathF.Round(Math.Clamp(h * 0.08f, 10, w * 0.2f)) : 0;
+            float avail = h - logoH - (logoH > 0 ? pad * 0.4f : 0) - titleH - badgeH - 2 * frame - pad * (badges ? 2.0f : 1.5f);
+            float card = MathF.Floor(MathF.Max(8, MathF.Min(w - 2 * pad - 2 * frame, avail)));
+            float slack = MathF.Max(0, avail - card);                    // лишняя высота — поровну в зазоры
+
+            float y = pad * 0.7f + slack * 0.25f;
+            var logoBox = new RectangleF(pad, y, w - 2 * pad, logoH);
+            if (logoH > 0) y += logoH + pad * 0.4f;
+            var titleBox = new RectangleF(pad * 0.6f, y, w - 1.2f * pad, titleH);
+            y += titleH + pad * 0.5f + slack * 0.25f + frame;
+            _card = new RectangleF(MathF.Round((w - card) / 2), MathF.Round(y), card, card);
+            y += card + frame + pad * 0.6f + slack * 0.25f;
+            var badgeRow = new RectangleF(pad * 0.6f, MathF.Round(y), w - 1.2f * pad, badgeH);
+            return (logoBox, titleBox, badgeRow, badges);
+        }
+
+        /// <summary>
+        /// QR слева на всю высоту блока, справа столбиком: лого, заголовок, значки магазинов друг под другом.
+        /// Блок получается невысоким — курсам остаётся больше места.
+        /// </summary>
+        private (RectangleF Logo, RectangleF Title, RectangleF Badges, bool HasBadges) LayoutHorizontal(
+            int w, int h, bool hasLogo, bool wantBadges)
+        {
+            float pad = MathF.Max(2, MathF.Round(h * 0.06f));
+            float frame = _gap + _stroke;
+            float card = MathF.Floor(MathF.Max(8, MathF.Min(h - 2 * pad - 2 * frame, w * 0.55f - pad - 2 * frame)));
+            _card = new RectangleF(MathF.Round(pad + frame), MathF.Round((h - card) / 2), card, card);
+
+            float x0 = _card.Right + frame + pad;
+            float cw = MathF.Max(8, w - x0 - pad * 0.8f);
+            float g = MathF.Max(2, h * 0.04f);
+            float logoH = hasLogo ? MathF.Round(Math.Clamp(h * 0.15f, 8, cw * 0.4f)) : 0;
+            float titleH = MathF.Round(Math.Clamp(h * 0.28f, 10, cw * 0.55f));
+            float bh = MathF.Round(Math.Clamp(cw * 0.24f, 9, h * 0.15f));
+            bool badges = wantBadges && cw >= 40;
+            float badgesH = badges ? 2 * bh + g * 0.6f : 0;
+            float total = logoH + (logoH > 0 ? g : 0) + titleH + (badges ? g * 1.5f + badgesH : 0);
+            if (total > h - 2 * pad && logoH > 0) { total -= logoH + g; logoH = 0; }   // не влезает — без лого
+            float y = MathF.Max(pad * 0.5f, (h - total) / 2);
+            var logoBox = new RectangleF(x0, y, cw, logoH);
+            if (logoH > 0) y += logoH + g;
+            var titleBox = new RectangleF(x0, y, cw, titleH);
+            y += titleH + g * 1.5f;
+            var badgeCol = new RectangleF(x0 + cw * 0.06f, MathF.Round(y), cw * 0.88f, badgesH);
+            return (logoBox, titleBox, badgeCol, badges);
         }
 
         private static Image<Rgba32>? BuildTitle(string l1, string l2, Color c1, Color c2, RectangleF box)
@@ -404,8 +462,17 @@ public static class AppPanelAnimator
 
         // ── значки магазинов ──────────────────────────────────────────────────
 
-        private void DrawBadges(Image<Rgba32> img, RectangleF row)
+        private void DrawBadges(Image<Rgba32> img, RectangleF row, bool stacked)
         {
+            if (stacked)
+            {
+                // Друг под другом: высота делится на два значка с небольшим зазором.
+                float vg = MathF.Max(2, row.Height * 0.08f);
+                float h1 = (row.Height - vg) / 2;
+                DrawBadge(img, new RectangleF(row.X, row.Y, row.Width, h1), "App Store", DrawAppleIcon);
+                DrawBadge(img, new RectangleF(row.X, row.Y + h1 + vg, row.Width, h1), "Google Play", DrawPlayIcon);
+                return;
+            }
             float gap = MathF.Max(2, row.Width * 0.04f);
             float bw = (row.Width - gap) / 2;
             DrawBadge(img, new RectangleF(row.X, row.Y, bw, row.Height), "App Store", DrawAppleIcon);
