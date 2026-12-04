@@ -86,7 +86,7 @@ internal static class LedControlClient
     }
 
     public static Task<(bool ok, string message)> SetPowerAsync(string? urls, bool on)
-        => PostAsync(urls, "api/led/power", new { on });
+        => PostAsync(urls, "api/led/power", new { on }, TimeSpan.FromSeconds(60));
 
     public static Task<(bool ok, string message)> RebootAsync(string? urls)
         => PostAsync(urls, "api/led/reboot", new { });
@@ -98,11 +98,11 @@ internal static class LedControlClient
     public static Task<(bool ok, string message)> SendToBoardAsync(string? urls)
         => PostAsync(urls, "api/led/update", new { });
 
-    private static async Task<(bool ok, string message)> PostAsync(string? urls, string path, object body)
+    private static async Task<(bool ok, string message)> PostAsync(string? urls, string path, object body, TimeSpan? timeout = null)
     {
         try
         {
-            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(12) };
+            using var http = new HttpClient { Timeout = timeout ?? TimeSpan.FromSeconds(12) };
             var resp = await http.PostAsJsonAsync($"{BaseUrl(urls)}/{path}", body);
             var text = await resp.Content.ReadAsStringAsync();
             return (resp.IsSuccessStatusCode, string.IsNullOrWhiteSpace(text) ? resp.StatusCode.ToString() : text);

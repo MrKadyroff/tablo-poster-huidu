@@ -36,6 +36,10 @@ public sealed class HuiduLedController : ILedController, IDisposable
     private string? _discoveredCardIp;
     private bool _disposed;
 
+    // «Выключить табло»: экран гасится пустой PlayTask'ой, а авто-отправка картинок
+    // приостанавливается, иначе следующий тик (GIF перерисовывается раз в минуту) сразу зажжёт табло.
+    private volatile bool _poweredOff;
+
     public HuiduLedController(
         ILogger<HuiduLedController> logger,
         IOptions<HuiduOptions> options,
@@ -256,6 +260,12 @@ public sealed class HuiduLedController : ILedController, IDisposable
             return LedSendStatus.Fail(LedSendErrorType.SdkNotInitialized,
                 "Huidu disabled (HuiduLed:Enabled=false).");
 
+        if (_poweredOff)
+        {
+            Log(LogLevel.Information, "[Huidu] Screen is switched off — send skipped until «Включить табло».");
+            return LedSendStatus.Ok("Screen is switched off; send skipped.", duplicateSkipped: true);
+        }
+
         if (!File.Exists(imagePath))
             return LedSendStatus.Fail(LedSendErrorType.FileNotFound, $"File not found: {imagePath}");
 
@@ -276,10 +286,39 @@ public sealed class HuiduLedController : ILedController, IDisposable
             }
         }
 
+        var result = await PushToCardAsync(imagePath, respectPowerOff: true, ct);
+        if (result.skippedPoweredOff)
+        {
+            Log(LogLevel.Information, "[Huidu] Screen is switched off — send skipped until «Включить табло».");
+            return LedSendStatus.Ok("Screen is switched off; send skipped.", duplicateSkipped: true);
+        }
+
+        if (result.ok)
+        {
+            if (_options.SkipDuplicateUploads)
+            {
+                var hash = await ComputeSha256Async(imagePath, ct);
+                lock (_hashLock) _lastSentImageHash = hash;
+            }
+            Log(LogLevel.Information, "[Huidu] Image sent successfully.");
+            return LedSendStatus.Ok("Image sent successfully (Huidu).");
+        }
+
+        Log(LogLevel.Error, $"[Huidu] Send failed: {result.detail}");
+        return LedSendStatus.Fail(LedSendErrorType.SdkSendFailed, result.detail);
+    }
+
+    /// <summary>
+    /// Uploads one full-screen image to the card (connect, send, up to 3 attempts) under the
+    /// card gate. With <paramref name="respectPowerOff"/> the power-off flag is re-checked after
+    /// the gate is taken, so a tick that was already waiting cannot re-light a just-blanked panel.
+    /// </summary>
+    private async Task<(bool ok, string detail, bool skippedPoweredOff)> PushToCardAsync(
+        string imagePath, bool respectPowerOff, CancellationToken ct)
+    {
         var cardIp = ResolveCardIp();
         if (cardIp is null)
-            return LedSendStatus.Fail(LedSendErrorType.SdkSendFailed,
-                "No Huidu card found. Set HuiduLed:CardIp or ensure the card answers UDP discovery (port 9527).");
+            return (false, "No Huidu card found. Set HuiduLed:CardIp or ensure the card answers UDP discovery (port 9527).", false);
 
         // One session at a time (see BoardLinkState.CardGate); also lets a manual send wait for
         // an in-flight tick instead of colliding with it.
@@ -287,6 +326,9 @@ public sealed class HuiduLedController : ILedController, IDisposable
         (bool ok, string detail) result;
         try
         {
+            if (respectPowerOff && _poweredOff)
+                return (false, "powered off", true);
+
             const int maxAttempts = 3;
             result = (false, "not attempted");
             for (int attempt = 1; attempt <= maxAttempts; attempt++)
@@ -336,19 +378,7 @@ public sealed class HuiduLedController : ILedController, IDisposable
             _boardLink.CardGate.Release();
         }
 
-        if (result.ok)
-        {
-            if (_options.SkipDuplicateUploads)
-            {
-                var hash = await ComputeSha256Async(imagePath, ct);
-                lock (_hashLock) _lastSentImageHash = hash;
-            }
-            Log(LogLevel.Information, "[Huidu] Image sent successfully.");
-            return LedSendStatus.Ok("Image sent successfully (Huidu).");
-        }
-
-        Log(LogLevel.Error, $"[Huidu] Send failed: {result.detail}");
-        return LedSendStatus.Fail(LedSendErrorType.SdkSendFailed, result.detail);
+        return (result.ok, result.detail, false);
     }
 
     public Task<bool> ClearScreenAsync(CancellationToken ct = default)
@@ -412,10 +442,60 @@ public sealed class HuiduLedController : ILedController, IDisposable
         return Task.FromResult(false);
     }
 
-    public Task<bool> SetPowerAsync(bool on, CancellationToken ct = default)
+    /// <summary>
+    /// The HDPlayer protocol has no known screen on/off command, so power is emulated:
+    /// OFF pushes an all-black full-screen image (the same upload path that already works for
+    /// rates, on A- and C-series alike) and pauses sending; ON only lifts the pause — the caller
+    /// (REST /api/led/power) then pushes the latest image to light the panel back up.
+    /// </summary>
+    public async Task<bool> SetPowerAsync(bool on, CancellationToken ct = default)
     {
-        Log(LogLevel.Warning, "[Huidu] SetPower is not supported by the Huidu transport.");
-        return Task.FromResult(false);
+        if (!_options.Enabled) return false;
+
+        if (on)
+        {
+            _poweredOff = false;
+            lock (_hashLock) _lastSentImageHash = null;   // force a real upload of the current image
+            Log(LogLevel.Information, "[Huidu] Power ON: sending resumed.");
+            return true;
+        }
+
+        // Pause first so no tick slips in between the blank and the flag.
+        _poweredOff = true;
+        try
+        {
+            var blank = await CreateBlankImageAsync(ct);
+            var result = await PushToCardAsync(blank, respectPowerOff: false, ct);
+            if (result.ok && _poweredOff)
+            {
+                lock (_hashLock) _lastSentImageHash = null;
+                Log(LogLevel.Information, "[Huidu] Power OFF: screen blanked, sending paused.");
+                return true;
+            }
+            if (!result.ok)
+                Log(LogLevel.Error, $"[Huidu] Power OFF failed: {result.detail}");
+        }
+        catch (Exception ex)
+        {
+            Log(LogLevel.Error, $"[Huidu] Power OFF failed: {ex.Message}");
+        }
+
+        // The panel still shows the image — don't silently stop updates.
+        _poweredOff = false;
+        return false;
+    }
+
+    /// <summary>All-black GIF of the effective screen size (GIF: the format the card already accepts).</summary>
+    private async Task<string> CreateBlankImageAsync(CancellationToken ct)
+    {
+        var (w, h) = EffectiveScreen();
+        var path = Path.Combine(Path.GetTempPath(), $"tablo-blank-{w}x{h}.gif");
+        if (!File.Exists(path))
+        {
+            using var img = new SixLabors.ImageSharp.Image<SixLabors.ImageSharp.PixelFormats.Rgb24>(w, h);
+            await SixLabors.ImageSharp.ImageExtensions.SaveAsGifAsync(img, path, ct);
+        }
+        return path;
     }
 
     public Task<bool> RebootControllerAsync(CancellationToken ct = default)

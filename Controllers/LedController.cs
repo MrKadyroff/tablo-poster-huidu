@@ -373,11 +373,16 @@ public sealed class LedController : ControllerBase
     {
         bool ok = await _led.SetPowerAsync(request.On, ct);
 
+        // Huidu has no native power command: "on" just resumes sending, so push the
+        // latest image right away to light the panel back up.
+        if (ok && request.On)
+            ok = await _boardService.ForceUpdateAsync(null, ct);
+
         var result = new LedOperationResult(
             Success: ok,
             Message: ok
-                ? $"Screen powered {(request.On ? "ON" : "OFF")} successfully."
-                : "Failed to change power state. Check /api/led/logs.");
+                ? (request.On ? "Табло включено." : "Табло выключено (экран погашен, отправка картинок на паузе).")
+                : "Не удалось переключить табло — проверьте связь с табло (Wi-Fi) и /api/led/logs.");
 
         return ok ? Ok(result) : StatusCode(StatusCodes.Status500InternalServerError, result);
     }
