@@ -518,7 +518,7 @@ internal sealed class SettingsForm : Form
     private TabPage BuildDisplayTab()
     {
         var tab = new TabPage("③ Размер табло") { Padding = new Padding(12) };
-        var grp = new GroupBox { Text = "Размер холста (пикселей)", Dock = DockStyle.Top, Height = 170, Padding = new Padding(12) };
+        var grp = new GroupBox { Text = "Размер экрана табло (пикселей)", Dock = DockStyle.Top, Height = 170, Padding = new Padding(12) };
 
         _numW = MakeNumeric(8, 4096);
         _numH = MakeNumeric(8, 4096);
@@ -536,8 +536,8 @@ internal sealed class SettingsForm : Form
 
         var hint = new Label
         {
-            Text = "Размер холста — как рисуется макет. Если табло стоит повёрнутым, выберите поворот: " +
-                   "на табло уйдёт перевёрнутая картинка (при 90°/270° размер экрана карты — холст с обменянными шириной и высотой).",
+            Text = "Полный физический размер экрана, вместе с блоком QR. Если табло стоит повёрнутым, выберите поворот: " +
+                   "на табло уйдёт перевёрнутая картинка (при 90°/270° ширина и высота экрана карты меняются местами).",
             Dock = DockStyle.Top,
             ForeColor = Color.Gray,
             Height = 36,
@@ -580,41 +580,31 @@ internal sealed class SettingsForm : Form
         rows.RowCount++;
         grp.Controls.Add(rows);
 
-        // Размер экрана не меняется: блок отрезается от высоты холста и возвращается при выключении.
+        // «Высота» — весь экран табло; блок занимает его низ, курсам остаётся остальное (см. RatesHeight).
         _chkAppPanel.CheckedChanged += (_, _) =>
         {
             if (_appPanelLoading) return;
-            int panel = (int)_numAppPanelH.Value;
-            int h = (int)_numH.Value;
-            if (_chkAppPanel.Checked)
-            {
-                // Впервые — компактная полоса: QR слева, текст справа (≈0.6 ширины), но не больше половины экрана.
-                if (_cfg.AppPanelHeight <= 0) panel = Math.Max(16, Math.Min(h / 2, (int)((int)_numW.Value * 0.6)));
-                panel = Math.Clamp(panel, 16, Math.Max(16, h - 8));
-                _appPanelLoading = true;
-                _numAppPanelH.Value = Math.Clamp(panel, (int)_numAppPanelH.Minimum, (int)_numAppPanelH.Maximum);
-                _appPanelLoading = false;
-                _numH.Value = Math.Clamp(h - panel, (int)_numH.Minimum, (int)_numH.Maximum);
-            }
-            else
-            {
-                _numH.Value = Math.Clamp(h + panel, (int)_numH.Minimum, (int)_numH.Maximum);
-            }
-            _cfg.AppPanelEnabled = _chkAppPanel.Checked;
-            _cfg.AppPanelHeight = (int)_numAppPanelH.Value;
+            if (_chkAppPanel.Checked && _cfg.AppPanelHeight <= 0)
+                _numAppPanelH.Value = Math.Clamp(DefaultAppPanelHeight(), (int)_numAppPanelH.Minimum, (int)_numAppPanelH.Maximum);
             UpdateAppPanelInfo();
         };
-        // Высота блока меняется за счёт курсов: общий размер экрана тот же.
-        _numAppPanelH.ValueChanged += (_, _) =>
-        {
-            if (_appPanelLoading || !_chkAppPanel.Checked) { UpdateAppPanelInfo(); return; }
-            int delta = (int)_numAppPanelH.Value - _cfg.AppPanelHeight;
-            _cfg.AppPanelHeight = (int)_numAppPanelH.Value;
-            _numH.Value = Math.Clamp((int)_numH.Value - delta, (int)_numH.Minimum, (int)_numH.Maximum);
-            UpdateAppPanelInfo();
-        };
+        _numAppPanelH.ValueChanged += (_, _) => UpdateAppPanelInfo();
         return grp;
     }
+
+    /// <summary>Компактная полоса: QR слева, текст справа (≈0.6 ширины), но не больше половины экрана.</summary>
+    private int DefaultAppPanelHeight()
+        => Math.Max(16, Math.Min((int)_numH.Value / 2, (int)((int)_numW.Value * 0.6)));
+
+    /// <summary>Высота блока, которая реально помещается на экране (курсам остаётся минимум 8 px).</summary>
+    private int FittedAppPanelHeight()
+        => Math.Clamp((int)_numAppPanelH.Value, 16, Math.Max(16, (int)_numH.Value - 8));
+
+    /// <summary>Высота зоны курсов (холста): экран минус блок приложения. В режиме «Аэропорт» блока нет.</summary>
+    private int RatesHeight()
+        => _chkAppPanel.Checked && !_chkAirport.Checked
+            ? Math.Max(8, (int)_numH.Value - FittedAppPanelHeight())
+            : (int)_numH.Value;
 
     private void LoadAppPanel()
     {
@@ -622,7 +612,7 @@ internal sealed class SettingsForm : Form
         try
         {
             _chkAppPanel.Checked = _cfg.AppPanelEnabled;
-            int panel = _cfg.AppPanelHeight > 0 ? _cfg.AppPanelHeight : Math.Max(16, Math.Min((int)_numH.Value / 2, (int)((int)_numW.Value * 0.6)));
+            int panel = _cfg.AppPanelHeight > 0 ? _cfg.AppPanelHeight : DefaultAppPanelHeight();
             _numAppPanelH.Value = Math.Clamp(panel, (int)_numAppPanelH.Minimum, (int)_numAppPanelH.Maximum);
         }
         finally { _appPanelLoading = false; }
@@ -634,9 +624,9 @@ internal sealed class SettingsForm : Form
         if (_lblAppPanelInfo == null) return;
         bool on = _chkAppPanel.Checked;
         _numAppPanelH.Enabled = on;
-        int w = (int)_numW.Value, h = (int)_numH.Value, p = (int)_numAppPanelH.Value;
+        int w = (int)_numW.Value, screen = (int)_numH.Value, h = RatesHeight(), p = FittedAppPanelHeight();
         _lblAppPanelInfo.Text = on
-            ? $"Экран {w}×{h + p}: курсы {w}×{h} сверху, блок {w}×{p} снизу. «Высота» холста выше — это только зона курсов. " +
+            ? $"Экран {w}×{screen}: курсы {w}×{h} сверху, блок {w}×{p} снизу. Если низ QR на табло срезан — уменьшите «Высоту» экрана выше: она больше настоящей. " +
               "Блок ниже ширины — QR слева, логотип, «Скачайте приложение» и значки App Store / Google Play справа; выше ширины — всё друг под другом. QR неподвижен, каждые ~2.5 с — анимация вокруг него."
             : "Выключено. Включите для вертикального табло: экран делится — курсы сверху, QR на скачивание приложения снизу.";
     }
@@ -1287,7 +1277,7 @@ internal sealed class SettingsForm : Form
         PullCurrencies();
         int cnt = Math.Clamp((int)_numColumnCount.Value, 1, MaxColumns);
         int w = (int)_numW.Value;
-        int h = (int)_numH.Value;
+        int h = RatesHeight();
         int logoW = (int)_numLogoW.Value;
         int logoH = (int)_numLogoH.Value;
         int colW = Math.Max(1, _cfg.ColSellX + _cfg.ColSellW); // approx column content width
@@ -2007,7 +1997,6 @@ internal sealed class SettingsForm : Form
         if (w is null || h is null || w <= 0 || h <= 0 || _cfg.DoubleSidedEnabled) return false;
         bool swap = _cmbRotate.SelectedIndex is 1 or 3;      // 90° / 270°
         int cw = swap ? h.Value : w.Value, ch = swap ? w.Value : h.Value;
-        if (_chkAppPanel.Checked) ch -= (int)_numAppPanelH.Value;   // холст = экран минус блок приложения
         _numW.Value = Math.Clamp(cw, (int)_numW.Minimum, (int)_numW.Maximum);
         _numH.Value = Math.Clamp(ch, (int)_numH.Minimum, (int)_numH.Maximum);
         _lblConnTestResult.Text += $"  Размер панели с карты: {w}×{h} — подставлен.";
@@ -2577,7 +2566,7 @@ internal sealed class SettingsForm : Form
 
         new("Размер табло",
             """
-            Размер холста (изображения) в пикселях.
+            Полный размер экрана табло в пикселях.
 
             Ширина и высота должны точно совпадать с физическим разрешением табло
             и с настройками карты. Если размер не совпадает, картинка отобразится
@@ -2591,10 +2580,11 @@ internal sealed class SettingsForm : Form
             Для вертикальных табло: экран делится на две части — сверху курсы,
             снизу логотип, «Скачайте приложение», QR и значки App Store /
             Google Play. QR неподвижен, вокруг него каждые ~2.5 с анимация.
-            - Сначала задайте полный размер экрана, потом поставьте галочку —
-              экран поделится пополам.
-            - После этого «Высота» холста — только зона курсов; высоту блока
-              меняйте отдельным полем (общий размер экрана не меняется).
+            - «Высота» — всегда полный размер экрана вместе с блоком. Поставьте
+              галочку — блок займёт низ экрана, курсам останется остальное.
+            - Высота блока меняет только деление, не размер экрана.
+            - Если низ QR на табло срезан, «Высота» больше настоящей:
+              уменьшайте её, пока блок не появится целиком.
             - Затем на «Дизайне» нажмите «Курсы точки + раскидка».
 
             ## Аэропорт
@@ -2879,7 +2869,7 @@ internal sealed class SettingsForm : Form
 
         // Display
         _numW.Value = Math.Clamp(_cfg.CanvasWidth, 8, 4096);
-        _numH.Value = Math.Clamp(_cfg.CanvasHeight, 8, 4096);
+        _numH.Value = Math.Clamp(_cfg.TotalHeight, 8, 4096);   // весь экран: курсы + блок приложения
         _cmbRotate.SelectedIndex = _cfg.Rotate switch { 90 => 1, 180 => 2, 270 => 3, _ => 0 };
         LoadAirport();
         LoadAppPanel();
@@ -2980,9 +2970,9 @@ internal sealed class SettingsForm : Form
     private void PullDisplay()
     {
         _cfg.CanvasWidth = (int)_numW.Value;
-        _cfg.CanvasHeight = (int)_numH.Value;
+        _cfg.CanvasHeight = RatesHeight();
         _cfg.AppPanelEnabled = _chkAppPanel.Checked;
-        _cfg.AppPanelHeight = (int)_numAppPanelH.Value;
+        _cfg.AppPanelHeight = FittedAppPanelHeight();
         PullAirport();
         if (_cfg.DoubleSidedEnabled)
         {
@@ -2994,7 +2984,7 @@ internal sealed class SettingsForm : Form
         _cfg.Rotate = _cmbRotate.SelectedIndex switch { 1 => 90, 2 => 180, 3 => 270, _ => 0 };
         // The card receives the rotated picture, so for 90°/270° its screen is the swapped canvas.
         bool swap = _cfg.Rotate is 90 or 270;
-        // Блок приложения приклеен к холсту снизу — экран карты выше на его высоту.
+        // TotalHeight = курсы + блок приложения = «Высота» из формы.
         _cfg.ScreenWidth = swap ? _cfg.TotalHeight : _cfg.CanvasWidth;
         _cfg.ScreenHeight = swap ? _cfg.CanvasWidth : _cfg.TotalHeight;
     }

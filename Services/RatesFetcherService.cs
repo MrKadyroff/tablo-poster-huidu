@@ -78,7 +78,7 @@ public sealed class RatesFetcherService : BackgroundService
 
     private async Task FetchAndSaveAllAsync(CancellationToken ct)
     {
-        _logger.LogInformation("Запрашиваю курсы: {Url}", _options.RatesApiUrl);
+        _logger.LogDebug("Запрашиваю курсы: {Url}", _options.RatesApiUrl);
 
         using var http = _httpClientFactory.CreateClient("rates");
         using var response = await http.GetAsync(_options.RatesApiUrl, ct);
@@ -137,7 +137,7 @@ public sealed class RatesFetcherService : BackgroundService
             currencies[c.Code] = new RatePair(r.Buy, r.Sale);
         }
 
-        _logger.LogInformation("Точка '{Id}' ({DepCode}): {Count} активных курсов",
+        _logger.LogDebug("Точка '{Id}' ({DepCode}): {Count} активных курсов",
             point.Id, point.DepCode, currencies.Count);
 
         var ratesPath = ResolvePath(point.RatesJsonPath);

@@ -124,7 +124,7 @@ internal sealed class AppConfig
     /// <summary>Высота блока, px. Экран = CanvasWidth × (CanvasHeight + AppPanelHeight).</summary>
     public int AppPanelHeight { get; set; }
     /// <summary>Высота всей картинки до поворота: холст курсов + блок приложения.</summary>
-    public int TotalHeight => CanvasHeight + (AppPanelEnabled ? AppPanelHeight : 0);
+    public int TotalHeight => CanvasHeight + (AppPanelEnabled && !DoubleSidedEnabled ? AppPanelHeight : 0);
 
     // ── Режим «Аэропорт» (двустороннее табло), секция doubleSided в compose.json ──
     public bool DoubleSidedEnabled { get; set; }
@@ -468,7 +468,7 @@ internal static class AppSettingsManager
             cfg.AppPanelEnabled = root["appPanel"]?["enabled"]?.GetValue<bool>() ?? false;
             cfg.AppPanelHeight = root["appPanel"]?["height"]?.GetValue<int>() ?? 0;
             if (cfg.AppPanelEnabled && cfg.AppPanelHeight <= 0)
-                cfg.AppPanelHeight = (int)Math.Round(cfg.CanvasWidth * 1.45);   // как «авто» в композиторе
+                cfg.AppPanelHeight = (int)Math.Round(cfg.CanvasWidth * 1.6);   // как «авто» в композиторе
 
             cfg.SplashEnabled = root["splash"]?["enabled"]?.GetValue<bool>() ?? false;
             cfg.SplashPeriodSec = root["splash"]?["periodSec"]?.GetValue<int>() ?? 10;

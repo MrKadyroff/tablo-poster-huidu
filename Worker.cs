@@ -89,7 +89,7 @@ public sealed class Worker : BackgroundService
                 {
                     if (!ShouldPublish(image) && _options.SkipIfUnchanged && !_options.ForceComposeEveryPoll)
                     {
-                        _logger.LogInformation("Newest image unchanged, skip: {Image}", image.FullName);
+                        _logger.LogDebug("Newest image unchanged, skip: {Image}", image.FullName);
                     }
                     else
                     {
@@ -153,7 +153,7 @@ public sealed class Worker : BackgroundService
 
                 if (!inputChanged)
                 {
-                    _logger.LogInformation("Full: no changes in rates/images, skip render+publish");
+                    _logger.LogDebug("Full: no changes in rates/images, skip render+publish");
                 }
                 else
                 {
@@ -245,7 +245,7 @@ public sealed class Worker : BackgroundService
                     && latestInputUtc != DateTime.MinValue
                     && latestInputUtc == _lastRenderInputWriteUtc)
                 {
-                    _logger.LogInformation("RenderOnly: no changes in images/rates, skip compose");
+                    _logger.LogDebug("RenderOnly: no changes in images/rates, skip compose");
                 }
                 else
                 {
